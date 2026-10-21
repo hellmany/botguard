@@ -130,6 +130,12 @@ func (g *Guard) HTTPMiddleware(next http.Handler) http.Handler {
 				g.renderCheckbox(w, v.Signals)
 				return
 			}
+			// A failed/slow PoW falls back to the existing human check. This is
+			// deliberately after CAPTCHA/checkbox escalation, never before Block.
+			if r.URL.Query().Get("_bg_check") == "checkbox" {
+				g.renderCheckbox(w, v.Signals)
+				return
+			}
 			g.renderChallenge(w, v.Signals, eff)
 			return
 		}

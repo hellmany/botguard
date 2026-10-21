@@ -1663,29 +1663,40 @@ const defaultChallengeHTML = `<!doctype html>
 <script>
 (async () => {
   const token = {{.Token}}, difficulty = {{.Difficulty}}, url = {{.VerifyPath}};
-  const msg = document.getElementById('msg'), enc = new TextEncoder();
-  if (!self.crypto || !crypto.subtle) {
-    msg.textContent = 'Your browser does not support this check. Please update it.';
-    return;
+  let finished = false;
+  let controller;
+  function fallback() {
+    if (finished) return;
+    finished = true;
+    if (controller) controller.abort();
+    const dest = new URL(location.href);
+    dest.searchParams.set('_bg_check', 'checkbox');
+    location.replace(dest.href);
   }
-  const zeros = (buf) => {
-    let n = 0;
-    for (const b of new Uint8Array(buf)) {
-      if (b === 0) { n += 8; continue; }
-      n += Math.clz32(b) - 24; break;
-    }
-    return n;
-  };
-  let nonce = 0;
-  for (;;) {
-    const d = await crypto.subtle.digest('SHA-256', enc.encode(token + ':' + nonce));
-    if (zeros(d) >= difficulty) break;
-    nonce++;
-    if (nonce % 2000 === 0) await new Promise(r => setTimeout(r));
-  }
+  // Independent watchdog: even a never-settling digest/fetch cannot hang forever.
+  const watchdog = setTimeout(fallback, 10000);
   try {
+    if (!self.crypto || !crypto.subtle) throw new Error('WebCrypto unavailable');
+    const enc = new TextEncoder();
+    const zeros = (buf) => {
+      let n = 0;
+      for (const b of new Uint8Array(buf)) {
+        if (b === 0) { n += 8; continue; }
+        n += Math.clz32(b) - 24; break;
+      }
+      return n;
+    };
+    let nonce = 0;
+    for (;;) {
+      const d = await crypto.subtle.digest('SHA-256', enc.encode(token + ':' + nonce));
+      if (finished) return;
+      if (zeros(d) >= difficulty) break;
+      nonce++;
+      if (nonce % 200 === 0) await new Promise(r => setTimeout(r, 0));
+    }
+    controller = new AbortController();
     const res = await fetch(url, {
-      method: 'POST', credentials: 'same-origin',
+      method: 'POST', credentials: 'same-origin', signal: controller.signal,
       headers: {'content-type': 'application/json'},
       body: JSON.stringify({token, nonce: String(nonce), env: {
         wd: navigator.webdriver === true,
@@ -1694,25 +1705,17 @@ const defaultChallengeHTML = `<!doctype html>
         w: screen.width, h: screen.height
       }})
     });
-    if (res.ok) {
-      try { sessionStorage.removeItem('bg_retried'); } catch (e) {}
-      location.reload();
-      return;
-    }
-  } catch (e) {}
-  // No manual reload prompt: usually the cause is an expired token (a slow
-  // device spent longer on the PoW than TokenTTL) and a new page issues a fresh
-  // one. One automatic retry, then a link, so we do not loop forever when the
-  // token is not the problem.
-  if (!sessionStorage.getItem('bg_retried')) {
-    try { sessionStorage.setItem('bg_retried', '1'); } catch (e) {}
-    msg.textContent = 'Retrying…';
-    setTimeout(function(){ location.reload(); }, 900);
-    return;
+    if (finished) return;
+    if (!res.ok) throw new Error('Verification failed');
+    finished = true;
+    clearTimeout(watchdog);
+    // Storage can be unavailable in privacy mode; it must not break a pass.
+    try { sessionStorage.removeItem('bg_retried'); } catch (e) {}
+    location.reload();
+  } catch (e) {
+    clearTimeout(watchdog);
+    fallback();
   }
-  document.getElementById('sp').style.display = 'none';
-  msg.innerHTML = 'Verification failed. <a href="" onclick="' +
-    'sessionStorage.removeItem(\'bg_retried\');location.reload();return false;">Try again</a>';
 })();
 </script></body></html>`
 

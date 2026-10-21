@@ -192,7 +192,9 @@ const defaultCheckboxHTML = `<!doctype html>
       if (res.ok) {
         // Clear the flag so the next check may retry automatically.
         try { sessionStorage.removeItem('bg_retried'); } catch(e) {}
-        location.reload();
+        var dest = new URL(location.href);
+        dest.searchParams.delete('_bg_check');
+        location.replace(dest.href);
         return;
       }
       // Do not ask the visitor to refresh: the usual cause is an expired
