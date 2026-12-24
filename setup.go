@@ -299,8 +299,8 @@ type Params struct {
 	DB    *sql.DB               // fingerprint stats; nil disables the store
 
 	Enforce bool // true blocks, false only counts and logs
-	// Disabled switches the guard off entirely; takes precedence over
-	// Enforce.
+	// Disabled switches off protection and stores; takes precedence over
+	// Enforce. Passive UA classification remains available in the context.
 	Disabled bool
 	// TrackingCookie names a cookie with a random per-browser id, set on
 	// first contact, for following one browser through the frontend log.
@@ -458,9 +458,6 @@ func NewConfig(p Params) Config {
 	}
 	if p.Disabled {
 		cfg.Mode = ModeOff
-		// Nothing reaches the database either.
-		cfg.Store.Enabled = false
-		cfg.Store.DB = nil
 	}
 	cfg.Window = p.Window
 	cfg.Thresholds.ChallengeAt = p.ChallengeAt
@@ -535,6 +532,11 @@ func NewConfig(p Params) Config {
 	cfg.Store.MaxBatch = 200
 
 	cfg.Logger = p.Logger
+	if p.Disabled {
+		// Apply after the store parameters above: no database work in ModeOff.
+		cfg.Store.Enabled = false
+		cfg.Store.DB = nil
+	}
 
 	return cfg
 }

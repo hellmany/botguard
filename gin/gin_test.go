@@ -73,3 +73,22 @@ func TestDisabledRegistersNothing(t *testing.T) {
 		t.Errorf("%d routes registered in ModeOff", n)
 	}
 }
+
+func TestDisabledRegisterStillClassifies(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	Register(newGuard(t, true), router)
+	seen := false
+	router.GET("/", func(c *gin.Context) {
+		v, ok := VerdictFrom(c)
+		seen = ok && v.IsBot && v.Reason == "disabled" && !v.Enforced
+		c.String(http.StatusAccepted, "application")
+	})
+	r := httptest.NewRequest("GET", "http://example.com/", nil)
+	r.Header.Set("User-Agent", "curl/8.0")
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, r)
+	if !seen || w.Code != http.StatusAccepted || w.Header().Get("X-BG-Decision") != "" {
+		t.Fatalf("seen=%v, status=%d, headers=%v", seen, w.Code, w.Header())
+	}
+}

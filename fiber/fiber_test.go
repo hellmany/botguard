@@ -63,3 +63,24 @@ func TestDisabledRegistersNothing(t *testing.T) {
 		t.Errorf("%d routes registered in ModeOff", n)
 	}
 }
+
+func TestDisabledRegisterStillClassifies(t *testing.T) {
+	app := fiber.New()
+	Register(newGuard(t, true), app)
+	seen := false
+	app.Get("/", func(c *fiber.Ctx) error {
+		v, ok := VerdictFrom(c)
+		seen = ok && v.IsBot && v.Reason == "disabled" && !v.Enforced
+		return c.Status(http.StatusAccepted).SendString("application")
+	})
+	r := httptest.NewRequest("GET", "http://example.com/", nil)
+	r.Header.Set("User-Agent", "curl/8.0")
+	resp, err := app.Test(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if !seen || resp.StatusCode != http.StatusAccepted || resp.Header.Get("X-BG-Decision") != "" {
+		t.Fatalf("seen=%v, status=%d, headers=%v", seen, resp.StatusCode, resp.Header)
+	}
+}

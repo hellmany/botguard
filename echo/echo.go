@@ -52,11 +52,8 @@ func wrap(h http.HandlerFunc) echo.HandlerFunc {
 }
 
 // Register installs the middleware and every endpoint the guard needs. In
-// ModeOff it installs nothing.
+// ModeOff it installs only the passive classification middleware.
 func Register(g *botguard.Guard, e *echo.Echo) {
-	if g.Disabled() {
-		return
-	}
 	for _, rt := range g.Routes() {
 		e.Add(rt.Method, rt.Path, wrap(rt.Handler))
 	}

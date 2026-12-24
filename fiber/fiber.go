@@ -86,11 +86,8 @@ func copyHeaders(c *fiber.Ctx, h http.Header) {
 }
 
 // Register installs the middleware and every endpoint the guard needs. In
-// ModeOff it installs nothing.
+// ModeOff it installs only the passive classification middleware.
 func Register(g *botguard.Guard, app fiber.Router) {
-	if g.Disabled() {
-		return
-	}
 	for _, rt := range g.Routes() {
 		app.Add(rt.Method, rt.Path, adaptor.HTTPHandlerFunc(rt.Handler))
 	}

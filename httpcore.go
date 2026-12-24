@@ -42,15 +42,18 @@ func writeJSONOK(w http.ResponseWriter) {
 	_, _ = w.Write([]byte(`{"ok":true}`))
 }
 
-// HTTPMiddleware is the guard as standard net/http middleware. In ModeOff it
-// is a pass-through: no counters, no Redis, no log.
+// HTTPMiddleware is the guard as standard net/http middleware. In ModeOff and
+// on skipped requests it only attaches a passive verdict: no stores or log.
 func (g *Guard) HTTPMiddleware(next http.Handler) http.Handler {
-	if g.Disabled() {
-		return next
-	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if g.Disabled() {
+			v := g.passiveVerdict(r, "disabled")
+			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), verdictCtxKey{}, v)))
+			return
+		}
 		if g.shouldSkip(r) {
-			next.ServeHTTP(w, r)
+			v := g.passiveVerdict(r, "skipped")
+			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), verdictCtxKey{}, v)))
 			return
 		}
 

@@ -56,8 +56,8 @@ const (
 	// ModeMonitor counts and logs but blocks nobody.
 	ModeMonitor Mode = iota
 	ModeEnforce
-	// ModeOff disables the guard completely: the middleware becomes a
-	// pass-through and no endpoints are registered.
+	// ModeOff disables protection and stores. The middleware still puts a
+	// passive UA classification in the context; no endpoints are registered.
 	// Must stay last so the zero value remains ModeMonitor.
 	ModeOff
 )
@@ -2113,16 +2113,32 @@ func (d Decision) String() string {
 }
 
 type Verdict struct {
+	// IsBot means the UA classifier recognized an automated client, including
+	// allowed crawlers, tools and previews. False is not proof of a human.
+	// A rate limit, shared fingerprint or hosting network alone does not set it.
+	IsBot        bool
 	Decision     Decision
 	Score        float64
 	Reason       string
 	Cleared      bool
-	Enforced     bool // false in ModeMonitor: computed but not applied
+	Enforced     bool // false in ModeMonitor, ModeOff and on skipped requests
 	Signals      Signals
 	Rates        map[string]float64
 	Limits       map[string]float64
 	Behavior     BehaviorStats
 	BehaviorHits []BehaviorHit
+}
+
+// passiveVerdict uses only the existing header/UA classifier. In particular it
+// never consults Redis, the fingerprint store or challenge cookies.
+func (g *Guard) passiveVerdict(r *http.Request, reason string) Verdict {
+	s := g.extract(r)
+	isBot := false
+	switch s.UAKind {
+	case UAKnownBot, UAToolAgent, UABadBot, UAUnknownBot, UABehavioral, UAAIBot:
+		isBot = true
+	}
+	return Verdict{IsBot: isBot, Decision: Allow, Reason: reason, Signals: s}
 }
 
 // Explain renders the verdict as a log line.
@@ -2169,6 +2185,10 @@ type Guard struct {
 func New(rdb redis.UniversalClient, cfg Config) (*Guard, error) {
 	if err := cfg.validate(); err != nil {
 		return nil, err
+	}
+	if cfg.Mode == ModeOff {
+		cfg.Store.Enabled = false
+		cfg.Store.DB = nil
 	}
 	g := &Guard{
 		cfg: cfg,
@@ -2237,8 +2257,12 @@ func toSet(list []uint32) map[uint32]bool {
 // Evaluate makes the decision. Its only side effect is incrementing the
 // counters.
 func (g *Guard) Evaluate(ctx context.Context, r *http.Request) Verdict {
-	s := g.extract(r)
-	v := Verdict{Signals: s, Cleared: g.hasClearance(r, s)}
+	if g.Disabled() {
+		return g.passiveVerdict(r, "disabled")
+	}
+	v := g.passiveVerdict(r, "")
+	s := v.Signals
+	v.Cleared = g.hasClearance(r, s)
 	defer func() { g.recordFP(s, fpEvent{hit: 1}) }()
 
 	// 1. Blacklisted ASN.

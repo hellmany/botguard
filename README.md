@@ -104,6 +104,50 @@ framework that is not listed needs about twenty lines — see `gin/gin.go`
 for the pattern, including how to keep the framework's response-writer
 bookkeeping intact when the core wraps the writer.
 
+## Client classification in context
+
+The middleware attaches a `Verdict` to each request, including in
+`Disabled: true` / `ModeOff` and on skipped paths. The framework adapters
+also install this passive middleware when protection is disabled; challenge
+and statistics endpoints remain unregistered.
+
+Read it with `botguard.VerdictFromRequest(r)`, `bgecho.VerdictFrom(c)`,
+`bggin.VerdictFrom(c)` or `bgfiber.VerdictFrom(c)`. For example, inside an
+Echo handler:
+
+```go
+v, ok := bgecho.VerdictFrom(c)
+if ok {
+    c.Logger().Infof("ip=%s is_bot=%t ua_kind=%s reason=%s score=%.2f",
+        v.Signals.IPStr, v.IsBot, v.Signals.UAKind, v.Reason, v.Score)
+}
+```
+
+`IsBot` uses the existing UA classification: known bots, SEO scrapers,
+tools, unknown declared bots, AI crawlers and behavioral clients (social
+previews and Headless Chrome) set it to `true`, even when they are allowed.
+Browser and empty UAs set it to `false`. A `false` value means automation
+was not recognized, not that a human was verified. This is classification
+of the current request, not a permanent reputation flag for its IP.
+
+Protection decisions remain separate: a browser can receive a challenge
+because of its rate, a shared fingerprint or a hosting network without
+`IsBot` becoming `true`. Inspect `Decision`, `Reason`, `Score` and
+`BehaviorHits` for those signals.
+
+| Mode | Context data | Effect on requests |
+|---|---|---|
+| `Disabled: true` / `ModeOff` | `IsBot`, `Signals`; `Decision: Allow`, `Reason: "disabled"`, zero score, no rates or behavior history | No Redis, database, logging, guard headers or cookies; response passes through |
+| `Enforce: false`, `Disabled: false` / `ModeMonitor` | Full evaluation, including rate/behavior scores and the decision that protection would apply; `Enforced: false` | Counts and logs, but does not block or show challenges; guard headers/cookies may be set |
+| `Enforce: true`, `Disabled: false` / `ModeEnforce` | Full evaluation; `Enforced: true` | Applies the verdict |
+
+Skipped requests receive the same passive data as ModeOff, with
+`Reason: "skipped"` and `Enforced: false`. Passive classification needs no
+Redis connection, but constructing the guard still requires a valid
+configuration, including a secret of at least 16 bytes. Middleware must be
+installed for the handler to find the verdict. If you need behavioral bot
+signals without enforcement, use monitor mode rather than ModeOff.
+
 ---
 
 ## Parameters (`botguard.Params`)
@@ -120,7 +164,7 @@ bookkeeping intact when the core wraps the writer.
 
 | Parameter | Default | Purpose |
 |---|---|---|
-| `Disabled` | `false` | switch the guard off entirely: no counters, no Redis, no statistics, no endpoints, not even monitoring. The middleware becomes a pass-through. Wins over `Enforce`. For turning it off without removing the wiring — during an incident, on a staging box |
+| `Disabled` | `false` | switch off protection, counters, Redis, statistics and endpoints. The middleware still puts passive UA classification (`Verdict.IsBot`, `Verdict.Signals`) in the context, without changing the response. Wins over `Enforce`. See [Client classification in context](#client-classification-in-context) |
 | `Enforce` | `true` | `false` counts and logs without touching anyone. **Start here**: a week of monitoring reveals who the system would have hit by mistake |
 | `LogAllowed` | `false` | also log visitors that pass. Off by default: an allow is the common case and the log grows by tens of gigabytes. Turn it on to see who holds a clearance — a passing visitor is otherwise absent from the log, which makes a working clearance look broken |
 | `RefererMode` | `"inject"` | how the recovered traffic source reaches client-side analytics: `"inject"` shims `document.referrer` in the first HTML page after a pass, `"param"` redirects once adding the source as a query parameter, `"both"` does both, `"off"` restores only the `Referer` header. See [Referrer preservation](#referrer-preservation) |
