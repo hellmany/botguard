@@ -101,19 +101,20 @@ var (
 
 // bgRecord is one verdict log line.
 type bgRecord struct {
-	TS       string  `json:"ts"`
-	Decision string  `json:"decision"`
-	Reason   string  `json:"reason"`
-	Host     string  `json:"host"`
-	IP       string  `json:"ip"`
-	UAKind   string  `json:"ua_kind"`
-	UA       string  `json:"ua"`
-	JA4      string  `json:"ja4"`
-	ASN      uint32  `json:"asn"`
-	Org      string  `json:"org"` // organization from X-Organization (nginx/geoip2)
-	Usage    string  `json:"usage"`
-	CC       string  `json:"cc"`
-	Score    float64 `json:"score"`
+	TS            string  `json:"ts"`
+	Decision      string  `json:"decision"`
+	Reason        string  `json:"reason"`
+	Host          string  `json:"host"`
+	IP            string  `json:"ip"`
+	UAKind        string  `json:"ua_kind"`
+	UA            string  `json:"ua"`
+	JA4           string  `json:"ja4"`
+	ASN           uint32  `json:"asn"`
+	Org           string  `json:"org"` // organization from X-Organization (nginx/geoip2)
+	Usage         string  `json:"usage"`
+	CC            string  `json:"cc"`
+	Score         float64 `json:"score"`
+	HTTP2Checkbox bool    `json:"http2_checkbox"`
 }
 
 type bgCounter map[string]int
@@ -330,7 +331,11 @@ func collectBGStats(hours int) (*bgStats, error) {
 		case "challenge":
 			challengedUA.add(ua)
 			challengedIP.add(ipLabel)
-			stageShown.add(stageShownFor(r.Score, r.Reason))
+			stage := stageShownFor(r.Score, r.Reason)
+			if r.HTTP2Checkbox {
+				stage = "checkbox (HTTP/2)"
+			}
+			stageShown.add(stage)
 		case "challenge_failed":
 			failedUA.add(ua)
 			stageFailed.add(stageOf(r.Reason) + " · " + r.Reason)

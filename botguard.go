@@ -93,14 +93,15 @@ type Config struct {
 	// KeyPrefix prefixes every key in Redis.
 	KeyPrefix string
 
-	Headers    HeaderConfig
-	Dimensions []Dimension
-	Thresholds Thresholds
-	Behavior   BehaviorConfig
-	Challenge  ChallengeConfig
-	Network    NetworkPolicy
-	Bots       BotPolicy
-	Store      FingerprintStoreConfig
+	Headers          HeaderConfig
+	Dimensions       []Dimension
+	Thresholds       Thresholds
+	Behavior         BehaviorConfig
+	Challenge        ChallengeConfig
+	Network          NetworkPolicy
+	Bots             BotPolicy
+	Store            FingerprintStoreConfig
+	HTTP2Fingerprint HTTP2FingerprintConfig
 
 	ClearanceTTL  time.Duration
 	ClearanceMult float64 // how much softer the limits are for cleared clients
@@ -169,6 +170,8 @@ type HeaderConfig struct {
 	UsageType         string // hosting|residential|cellular|business|...
 	ConnectionType    string // Cellular|Corporate|Cable/DSL|Dialup
 	Country           string
+	HTTP2Fingerprint  string // X-Fingerprint, captured by the trusted TLS frontend
+	Cloudflare        string // CF-Ray, or a frontend-generated flag; never trust a client value
 }
 
 // DefaultHeaderConfig returns the names matching the current nginx setup:
@@ -186,14 +189,16 @@ type HeaderConfig struct {
 // only in locations where the directive is present.
 func DefaultHeaderConfig() HeaderConfig {
 	return HeaderConfig{
-		IP:             "X-Real-IP",
-		ForwardedFor:   "X-Forwarded-For",
-		JA4:            "X-JA4",
-		ASN:            "X-ASN",
-		ASNOrg:         "X-Organization",
-		UsageType:      "X-Usertype",
-		ConnectionType: "X-Connectiontype",
-		Country:        "X-COUNTRYCODE",
+		IP:               "X-Real-IP",
+		ForwardedFor:     "X-Forwarded-For",
+		JA4:              "X-JA4",
+		ASN:              "X-ASN",
+		ASNOrg:           "X-Organization",
+		UsageType:        "X-Usertype",
+		ConnectionType:   "X-Connectiontype",
+		Country:          "X-COUNTRYCODE",
+		HTTP2Fingerprint: "X-Fingerprint",
+		Cloudflare:       "CF-Ray",
 	}
 }
 
@@ -341,11 +346,12 @@ func DefaultToolAgents() []string {
 
 func DefaultConfig(secret []byte) Config {
 	return Config{
-		Mode:      ModeMonitor,
-		Secret:    secret,
-		Window:    time.Minute,
-		KeyPrefix: "bg:",
-		Headers:   DefaultHeaderConfig(),
+		Mode:             ModeMonitor,
+		Secret:           secret,
+		Window:           time.Minute,
+		KeyPrefix:        "bg:",
+		Headers:          DefaultHeaderConfig(),
+		HTTP2Fingerprint: DefaultHTTP2FingerprintConfig(),
 		Thresholds: Thresholds{
 			ChallengeAt: 1.0,
 			// Rate alone is ambiguous (an office, a carrier with CGNAT), so
@@ -379,6 +385,9 @@ func DefaultConfig(secret []byte) Config {
 }
 
 func (c *Config) validate() error {
+	if err := c.HTTP2Fingerprint.validate(); err != nil {
+		return err
+	}
 	if len(c.Secret) < 16 {
 		return errors.New("botguard: Secret must be at least 16 bytes")
 	}
@@ -428,11 +437,13 @@ type Signals struct {
 	ConnType  string // lowercase: cellular|corporate|cable/dsl|dialup
 	Country   string
 
-	Path     string
-	PathHash string
-	Host     string // r.Host without the port — for per-host dimensions
-	UAKind   UAKind
-	Bot      *KnownBot // non-nil when the UA matched a known bot
+	Path             string
+	PathHash         string
+	Host             string // r.Host without the port — for per-host dimensions
+	UAKind           UAKind
+	Bot              *KnownBot // non-nil when the UA matched a known bot
+	HTTP2Fingerprint string    // raw frontend fingerprint; empty means unavailable
+	FromCloudflare   bool      // the frontend knows the client connection terminates at Cloudflare
 }
 
 type UAKind int
@@ -528,6 +539,19 @@ func (g *Guard) extract(r *http.Request) Signals {
 	}
 
 	s.UAKind, s.Bot = g.classifyUA(ua)
+	if h.HTTP2Fingerprint != "" {
+		s.HTTP2Fingerprint = strings.TrimSpace(r.Header.Get(h.HTTP2Fingerprint))
+		if s.HTTP2Fingerprint == "-" {
+			s.HTTP2Fingerprint = ""
+		}
+	}
+	if h.Cloudflare != "" {
+		switch strings.ToLower(strings.TrimSpace(r.Header.Get(h.Cloudflare))) {
+		case "", "-", "0", "false", "off":
+		default:
+			s.FromCloudflare = true
+		}
+	}
 	return s
 }
 
@@ -2116,20 +2140,21 @@ type Verdict struct {
 	// IsBot means the UA classifier recognized an automated client, including
 	// allowed crawlers, tools and previews. False is not proof of a human.
 	// A rate limit, shared fingerprint or hosting network alone does not set it.
-	IsBot        bool
-	Decision     Decision
-	Score        float64
-	Reason       string
-	Cleared      bool
-	Enforced     bool // false in ModeMonitor, ModeOff and on skipped requests
-	Signals      Signals
-	Rates        map[string]float64
-	Limits       map[string]float64
-	Behavior     BehaviorStats
-	BehaviorHits []BehaviorHit
+	IsBot            bool
+	Decision         Decision
+	Score            float64
+	Reason           string
+	Cleared          bool
+	Enforced         bool // false in ModeMonitor, ModeOff and on skipped requests
+	Signals          Signals
+	Rates            map[string]float64
+	Limits           map[string]float64
+	Behavior         BehaviorStats
+	BehaviorHits     []BehaviorHit
+	HTTP2Fingerprint HTTP2FingerprintResult
 }
 
-// passiveVerdict uses only the existing header/UA classifier. In particular it
+// passiveVerdict uses header/UA classification and captured HTTP/2 evidence. It
 // never consults Redis, the fingerprint store or challenge cookies.
 func (g *Guard) passiveVerdict(r *http.Request, reason string) Verdict {
 	s := g.extract(r)
@@ -2138,7 +2163,8 @@ func (g *Guard) passiveVerdict(r *http.Request, reason string) Verdict {
 	case UAKnownBot, UAToolAgent, UABadBot, UAUnknownBot, UABehavioral, UAAIBot:
 		isBot = true
 	}
-	return Verdict{IsBot: isBot, Decision: Allow, Reason: reason, Signals: s}
+	return Verdict{IsBot: isBot, Decision: Allow, Reason: reason, Signals: s,
+		HTTP2Fingerprint: g.inspectHTTP2Fingerprint(r, s)}
 }
 
 // Explain renders the verdict as a log line.
@@ -2151,6 +2177,9 @@ func (v Verdict) Explain() string {
 	}
 	if v.Signals.Country != "" {
 		p = append(p, "cc="+v.Signals.Country)
+	}
+	if v.HTTP2Fingerprint.Checked {
+		p = append(p, "http2="+v.HTTP2Fingerprint.Status+":"+v.HTTP2Fingerprint.PseudoHeaderOrder)
 	}
 	names := make([]string, 0, len(v.Rates))
 	for n := range v.Rates {
@@ -2402,6 +2431,11 @@ func (g *Guard) Evaluate(ctx context.Context, r *http.Request) Verdict {
 	switch {
 	case v.Score >= t.BlockAt && !shared:
 		v.Decision, v.Reason = Block, "score:"+worst
+	case g.challengeHTTP2Fingerprint(v):
+		v.Decision, v.Reason = Challenge, "http2_header_order_mismatch"
+		if v.Score < t.ChallengeAt {
+			v.Score = t.ChallengeAt
+		}
 	case !v.Cleared && v.Score >= t.ChallengeAt:
 		v.Decision, v.Reason = Challenge, "score:"+worst
 	case v.Cleared && !shared && v.Score >= t.BlockAt*t.ClearedAbuseRatio:

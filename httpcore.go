@@ -128,6 +128,10 @@ func (g *Guard) HTTPMiddleware(next http.Handler) http.Handler {
 				g.renderCaptcha(w, v.Signals, r.URL.RequestURI(), "")
 				return
 			}
+			if g.http2Checkbox(v) {
+				g.renderCheckbox(w, v.Signals)
+				return
+			}
 			if g.cfg.Thresholds.CheckboxAt > 0 &&
 				(eff >= g.cfg.Thresholds.CheckboxAt || g.isHardReason(v.Reason)) {
 				g.renderCheckbox(w, v.Signals)

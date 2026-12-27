@@ -49,10 +49,10 @@ func (s StdLogger) write(level, msg string, kv []any) {
 // logVerdict is the single place a verdict becomes a log record. The format
 // matches what the stats page parses.
 func (g *Guard) logVerdict(v Verdict) {
-	if v.Decision == Allow && !g.cfg.LogAllowed {
+	if v.Decision == Allow && !g.cfg.LogAllowed && !v.HTTP2Fingerprint.Mismatch {
 		return // allows dominate the log
 	}
-	g.log.Info("verdict",
+	kv := []any{
 		"decision", v.Decision.String(),
 		"score", v.Score,
 		"reason", v.Reason,
@@ -68,7 +68,16 @@ func (g *Guard) logVerdict(v Verdict) {
 		"cleared", v.Cleared,
 		// as the application sees it: after a challenge the restored source
 		"ref", v.Signals.Referer,
-	)
+	}
+	if v.Signals.HTTP2Fingerprint != "" || v.Signals.FromCloudflare {
+		kv = append(kv, "http2_status", v.HTTP2Fingerprint.Status,
+			"http2_mismatch", v.HTTP2Fingerprint.Mismatch,
+			"http2_checkbox", g.http2Checkbox(v),
+			"http2_browser", v.HTTP2Fingerprint.Browser,
+			"http2_order", v.HTTP2Fingerprint.PseudoHeaderOrder,
+			"from_cloudflare", v.Signals.FromCloudflare)
+	}
+	g.log.Info("verdict", kv...)
 }
 
 // logChallengeResult records the outcome of a challenge and which stage it was.

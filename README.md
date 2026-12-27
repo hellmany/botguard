@@ -148,6 +148,99 @@ configuration, including a secret of at least 16 bytes. Middleware must be
 installed for the handler to find the verdict. If you need behavioral bot
 signals without enforcement, use monitor mode rather than ModeOff.
 
+## HTTP/2 pseudo-header-order checks
+
+Botguard can compare a browser's claimed identity with the pseudo-header order
+captured by the trusted nginx frontend. This checks only HTTP/2 pseudo-headers,
+not the order of ordinary headers such as `Accept` and `User-Agent`.
+Go's `http.Header` is a map and cannot recover the original wire order.
+
+If nginx already has [nginx-ssl-fingerprint](https://github.com/phuslu/nginx-ssl-fingerprint),
+forward its existing variable in each proxy location that sends requests to Go:
+
+```nginx
+proxy_set_header X-Fingerprint $http2_fingerprint;
+```
+
+Use a single `$` in an nginx configuration. `$$` is only appropriate when an
+outer template system, such as Docker Compose, must escape the dollar sign.
+Do not add this directive to nginx builds that lack the module/variable.
+The fingerprint has four components, for example
+`1:65536;2:0;4:6291456|15663105|0|m,a,s,p`. The final component contains the
+order: `m` = method, `a` = authority, `s` = scheme, `p` = path. Changes in
+SETTINGS, window or priority values alone are not mismatches.
+
+```go
+p := botguard.DefaultParams()
+p.HTTP2Fingerprint.Mode = botguard.HTTP2FingerprintObserve // default
+// Choose one to make a mismatch request a check:
+// p.HTTP2Fingerprint.Mode = botguard.HTTP2FingerprintChallenge
+// p.HTTP2Fingerprint.Mode = botguard.HTTP2FingerprintCheckbox
+// Or turn this signal off:
+// p.HTTP2Fingerprint.Mode = botguard.HTTP2FingerprintOff
+```
+
+The global mode still applies: `Enforce: false` records the decision without
+showing a challenge; `Disabled: true` and skipped paths expose passive context
+data without stores, logs or enforcement. In observe mode a mismatch is logged
+even with `LogAllowed: false`, but does not change the decision or score.
+
+**Cloudflare requests are excluded.** By default, a nonempty `CF-Ray` marks
+them as Cloudflare traffic: the fingerprint at the origin describes the
+Cloudflare-to-origin connection, not the visitor's browser. When nginx already
+computes a trusted flag, configure its forwarded header instead:
+
+```go
+p.CloudflareHeader = "X-From-Cloudflare" // frontend writes 1 or 0
+```
+
+Empty, `-`, `0`, `false` and `off` mean false; other nonempty values mean true.
+With the lower-level `Config` API these header names are
+`cfg.Headers.HTTP2Fingerprint` (default `X-Fingerprint`) and
+`cfg.Headers.Cloudflare` (default `CF-Ray`). These headers must be generated or
+sanitized at a trusted frontend, and the backend must not accept spoofed
+client values. In particular, a client-supplied CF marker must not be allowed
+to disable the check. `p.HTTP2Fingerprint.Skip` can exclude other known
+intermediaries using the application's own trusted routing information.
+
+The initial observe profiles are Chrome (`m,a,s,p`) and Firefox (`m,p,a,s`),
+based on the browser implementations:
+[Chromium](https://chromium.googlesource.com/chromium/src/net/+/refs/heads/main/spdy/spdy_http_utils.cc),
+[Firefox](https://github.com/mozilla-firefox/firefox/blob/main/netwerk/protocol/http/Http2Compression.cpp).
+They are starting profiles, not a universal browser identity check. Before
+enforcement, verify captures from your real clients and restrict version
+ranges or add accepted orders as needed:
+
+```go
+// Example range: replace with the versions verified in your own captures.
+p.HTTP2Fingerprint.Profiles = []botguard.HTTP2BrowserProfile{
+    {Browser: "Chrome", MinMajor: 130, MaxMajor: 131,
+        PseudoHeaderOrders: []string{"m,a,s,p"}},
+}
+```
+
+Zero version bounds are open; the first matching profile wins. Safari, iOS
+wrappers, unconfigured browsers, versions outside configured ranges, bots,
+CONNECT and WebSocket upgrade requests are not compared. Missing, malformed,
+duplicate or oversized metadata is unavailable evidence, never a mismatch.
+HTTP/1 and HTTP/3 requests normally have no HTTP/2 fingerprint and are not
+penalized. The backend's `r.Proto` is not used to guess the visitor's protocol.
+
+Read `v.HTTP2Fingerprint.Checked`, `.Mismatch`, `.Status`, `.Browser`,
+`.MajorVersion` and `.PseudoHeaderOrder` from the existing verdict context.
+`v.Signals.HTTP2Fingerprint` contains the captured value and
+`v.Signals.FromCloudflare` contains the frontend's CF indicator. Log fields
+`http2_status`, `http2_mismatch`, `http2_browser`, `http2_order` and
+`from_cloudflare` explain the observation. `Status` distinguishes `match`,
+`mismatch`, `missing`, `invalid`, `cloudflare`, `unsupported_browser`,
+`unsupported_version`, `skipped` and `off`.
+
+A mismatch does not set `IsBot`, create IP reputation or add rate score. When
+enabled, it requests a challenge with reason `http2_header_order_mismatch`.
+It never blocks by itself, does not revoke a clearance, and cannot downgrade
+an existing block or higher CAPTCHA stage. The ordinary rate and hosting
+policies still apply independently, as does Redis fail-open behavior.
+
 ---
 
 ## Parameters (`botguard.Params`)

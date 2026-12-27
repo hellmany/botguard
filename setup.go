@@ -301,7 +301,11 @@ type Params struct {
 	Enforce bool // true blocks, false only counts and logs
 	// Disabled switches off protection and stores; takes precedence over
 	// Enforce. Passive UA classification remains available in the context.
-	Disabled bool
+	Disabled         bool
+	HTTP2Fingerprint HTTP2FingerprintConfig
+	// CloudflareHeader is CF-Ray by default. Set to a frontend-generated
+	// flag header when nginx already knows whether the request is from CF.
+	CloudflareHeader string
 	// TrackingCookie names a cookie with a random per-browser id, set on
 	// first contact, for following one browser through the frontend log.
 	// Empty disables it.
@@ -382,8 +386,10 @@ type Params struct {
 // DefaultParams returns the default parameters.
 func DefaultParams() Params {
 	return Params{
-		Enforce:     true,
-		ChallengeAt: 1.0,
+		Enforce:          true,
+		HTTP2Fingerprint: DefaultHTTP2FingerprintConfig(),
+		CloudflareHeader: "CF-Ray",
+		ChallengeAt:      1.0,
 		// An ordinary visitor sees a quick PoW, a suspicious one the checkbox.
 		CheckboxAt: 6.0,
 		// Fingerprint dimensions show the checkbox regardless of score: a
@@ -452,6 +458,7 @@ func NewConfig(p Params) Config {
 	cfg.RefererMode = RefererMode(p.RefererMode)
 	cfg.RefererParam = p.RefererParam
 	cfg.LogAllowed = p.LogAllowed
+	cfg.HTTP2Fingerprint = p.HTTP2Fingerprint
 	cfg.Mode = ModeMonitor
 	if p.Enforce {
 		cfg.Mode = ModeEnforce
@@ -477,6 +484,7 @@ func NewConfig(p Params) Config {
 		IP: "X-Real-IP", ForwardedFor: "X-Forwarded-For", JA4: "X-JA4",
 		ASN: "X-ASN", ASNOrg: "X-Organization", UsageType: "X-Usertype",
 		ConnectionType: "X-Connectiontype", Country: "X-COUNTRYCODE",
+		HTTP2Fingerprint: "X-Fingerprint", Cloudflare: p.CloudflareHeader,
 	}
 
 	cfg.ClassifyUA = classifyUAlib
