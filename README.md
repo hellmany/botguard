@@ -35,6 +35,13 @@ go get github.com/hellmany/botguard/fiber     # Fiber v2 adapter
   cache challenge pages or responses that set a clearance cookie. See
   [Frontend requirements](#frontend-requirements).
 
+## Documentation
+
+- [Configuration guide: complete JSON, overrides and recipes](docs/configuration.md)
+- [HTTP headers, nginx and Cloudflare](docs/http-headers.md)
+- [Copyable configuration file](botguard.example.json)
+- [Parameter reference](#parameters-botguardparams)
+
 ## Setup
 
 ```go
@@ -54,6 +61,10 @@ if err != nil {
 ```
 
 ### Optional JSON configuration file
+
+See the [configuration guide](docs/configuration.md) for a complete example,
+every supported JSON setting, override rules and operational recipes.
+Header names are configured separately through [`Config.Headers`](docs/http-headers.md).
 
 `LoadParamsFile` applies file settings over the application's existing parameters.
 Priority is **file → application settings → module defaults**. Start the

@@ -1,22 +1,86 @@
 {
-  "config_reload_interval": "0s",
+  "config_reload_interval": "5s",
+  "disabled": false,
   "enforce": false,
   "log_allowed": false,
-  "log_allowed_sample_rate": 0,
+  "log_allowed_sample_rate": 0.05,
+  "log_path": "/var/log/myapp/botguard.log",
+  "stats_max_bytes": 268435456,
+  "stats_user": "operator",
+  "stats_password": "replace-before-use",
   "window": "1m",
   "challenge_at": 1,
   "checkbox_at": 6,
   "captcha_at": 0,
   "block_at": 20,
+  "hard_reasons": [
+    "score:fp@host",
+    "score:fp",
+    "score:asn_fp@host"
+  ],
+  "shared_score_dims": [
+    "fp@host",
+    "fp",
+    "asn_fp@host",
+    "asn"
+  ],
+  "base_difficulty": 15,
+  "max_difficulty": 17,
   "clearance_ttl": "1h",
   "token_ttl": "3m",
+  "block_ai": false,
+  "behavior": true,
+  "tracking_cookie": "bg_tracking",
+  "referer_mode": "inject",
+  "referer_param": "bg_ref",
   "cloudflare_header": "CF-Ray",
   "http2_fingerprint": {
-    "mode": "observe"
+    "mode": "observe",
+    "profiles": [
+      {
+        "browser": "Chrome",
+        "min_major": 0,
+        "max_major": 0,
+        "pseudo_header_orders": [
+          "m,a,s,p"
+        ]
+      },
+      {
+        "browser": "Firefox",
+        "min_major": 0,
+        "max_major": 0,
+        "pseudo_header_orders": [
+          "m,p,a,s"
+        ]
+      }
+    ]
   },
   "limits": {
+    "ip_ua": 200,
     "ip": 400,
+    "subnet": 2500,
+    "ip_ua@host": 120,
+    "ip@host": 250,
+    "subnet@host": 1500,
     "fp@host": 200,
-    "fp": 2000
-  }
+    "fp": 2000,
+    "asn_fp@host": 900,
+    "asn": 5000
+  },
+  "trusted_asn": [
+    13335
+  ],
+  "trusted_ips": [
+    "127.0.0.1",
+    "::1"
+  ],
+  "skip_paths": [
+    "/internal/health/"
+  ],
+  "rules_mode": "append",
+  "rules": [],
+  "contact_html": "<a href=\"mailto:support@example.com\">Contact support</a>",
+  "store_dsn": "",
+  "store_dialect": "",
+  "sample_rate": 1
 }
