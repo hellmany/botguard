@@ -127,6 +127,9 @@ type Config struct {
 	// LogAllowed also records verdicts for visitors that were let through.
 	// Off by default, since allows dominate the log.
 	LogAllowed bool
+	// LogAllowedSampleRate logs this share of allowed evaluated requests when
+	// LogAllowed is false. Zero disables sampling; 1 logs every allow.
+	LogAllowedSampleRate float64
 	// SkipPaths are prefixes that bypass the guard entirely.
 	SkipPaths []string
 	// SkipFunc is an arbitrary skip condition (logged-in users, for instance).
@@ -385,6 +388,9 @@ func DefaultConfig(secret []byte) Config {
 }
 
 func (c *Config) validate() error {
+	if c.LogAllowedSampleRate < 0 || c.LogAllowedSampleRate > 1 || math.IsNaN(c.LogAllowedSampleRate) {
+		return errors.New("botguard: LogAllowedSampleRate must be between 0 and 1")
+	}
 	if err := c.HTTP2Fingerprint.validate(); err != nil {
 		return err
 	}

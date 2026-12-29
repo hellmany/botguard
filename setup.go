@@ -327,9 +327,12 @@ type Params struct {
 	StatsMaxBytes int64
 	// LogAllowed also logs visitors that pass. Off by default.
 	LogAllowed bool
-	LogPath    string // where verdicts are written (for the stats page)
-	Secret     string // HMAC for tokens and cookies, at least 16 bytes
-	StoreDSN   string // stats table, e.g. "ja4.bg_fingerprints"
+	// LogAllowedSampleRate captures a fraction of passing requests without
+	// the volume of LogAllowed. Zero keeps allow logging disabled.
+	LogAllowedSampleRate float64
+	LogPath              string // where verdicts are written (for the stats page)
+	Secret               string // HMAC for tokens and cookies, at least 16 bytes
+	StoreDSN             string // stats table, e.g. "ja4.bg_fingerprints"
 	// StoreDialect is the SQL flavour of the stats database: "mysql",
 	// "postgres" or "sqlite". Empty auto-detects from the driver.
 	StoreDialect string
@@ -458,6 +461,7 @@ func NewConfig(p Params) Config {
 	cfg.RefererMode = RefererMode(p.RefererMode)
 	cfg.RefererParam = p.RefererParam
 	cfg.LogAllowed = p.LogAllowed
+	cfg.LogAllowedSampleRate = p.LogAllowedSampleRate
 	cfg.HTTP2Fingerprint = p.HTTP2Fingerprint
 	cfg.Mode = ModeMonitor
 	if p.Enforce {

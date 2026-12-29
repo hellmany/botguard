@@ -1,0 +1,21 @@
+{
+  "enforce": false,
+  "log_allowed": false,
+  "log_allowed_sample_rate": 0,
+  "window": "1m",
+  "challenge_at": 1,
+  "checkbox_at": 6,
+  "captcha_at": 0,
+  "block_at": 20,
+  "clearance_ttl": "1h",
+  "token_ttl": "3m",
+  "cloudflare_header": "CF-Ray",
+  "http2_fingerprint": {
+    "mode": "observe"
+  },
+  "limits": {
+    "ip": 400,
+    "fp@host": 200,
+    "fp": 2000
+  }
+}

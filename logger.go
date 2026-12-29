@@ -5,6 +5,7 @@ package botguard
 import (
 	"fmt"
 	"log"
+	"math/rand/v2"
 	"strings"
 )
 
@@ -49,18 +50,31 @@ func (s StdLogger) write(level, msg string, kv []any) {
 // logVerdict is the single place a verdict becomes a log record. The format
 // matches what the stats page parses.
 func (g *Guard) logVerdict(v Verdict) {
+	sampleRate := 1.0
 	if v.Decision == Allow && !g.cfg.LogAllowed && !v.HTTP2Fingerprint.Mismatch {
-		return // allows dominate the log
+		sampleRate = g.cfg.LogAllowedSampleRate
+		if sampleRate <= 0 || rand.Float64() >= sampleRate {
+			return // allows dominate the log
+		}
 	}
 	kv := []any{
 		"decision", v.Decision.String(),
 		"score", v.Score,
 		"reason", v.Reason,
 		"host", v.Signals.Host,
+		"path", v.Signals.Path,
 		"ip", v.Signals.IPStr,
 		"ua_kind", v.Signals.UAKind.String(),
 		"ua", v.Signals.UA,
 		"ja4", v.Signals.FPrint,
+		// Keep ja4 for existing log consumers; it also contains the HTTP
+		// fallback hash. These explicit fields distinguish the two cases.
+		"fingerprint", v.Signals.FPrint,
+		"fingerprint_kind", v.Signals.FPKind,
+		"http_fingerprint", v.Signals.HTTPFP,
+		"from_cloudflare", v.Signals.FromCloudflare,
+		"enforced", v.Enforced,
+		"log_sample_rate", sampleRate,
 		"asn", v.Signals.ASN,
 		"org", v.Signals.ASNOrg,
 		"usage", v.Signals.UsageType,
@@ -74,8 +88,7 @@ func (g *Guard) logVerdict(v Verdict) {
 			"http2_mismatch", v.HTTP2Fingerprint.Mismatch,
 			"http2_checkbox", g.http2Checkbox(v),
 			"http2_browser", v.HTTP2Fingerprint.Browser,
-			"http2_order", v.HTTP2Fingerprint.PseudoHeaderOrder,
-			"from_cloudflare", v.Signals.FromCloudflare)
+			"http2_order", v.HTTP2Fingerprint.PseudoHeaderOrder)
 	}
 	g.log.Info("verdict", kv...)
 }

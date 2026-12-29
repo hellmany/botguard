@@ -51,7 +51,73 @@ if err != nil {
 }
 ```
 
-Then wire it into your server — pick your framework:
+### Optional JSON configuration file
+
+`LoadParamsFile` applies file settings over the application's existing parameters.
+Priority is **file → application settings → module defaults**. Start the
+application's parameters with `DefaultParams()` as before; explicit `false`,
+`0` and empty strings in either layer keep their meaning.
+
+Load the file **before** `InitStats` and `NewConfig` so the guard and statistics
+page use the same settings:
+
+```go
+p := botguard.DefaultParams()
+p.Redis, p.DB, p.Logger = redisClient, sqlDB, myLogger
+p.Secret = os.Getenv("BG_SECRET")
+p.Enforce = false // application setting; the file can override it
+
+p, err := botguard.LoadParamsFile("/etc/adultgo/botguard.json", p)
+if err != nil {
+    return err
+}
+botguard.InitStats(p)
+g, err := botguard.New(p.Redis, botguard.NewConfig(p))
+if err != nil {
+    return err
+}
+```
+
+With no base argument, `LoadParamsFile(path)` starts from `DefaultParams()`.
+An empty path, a missing file or an empty JSON object leaves the base unchanged.
+Passing a base treats it as a complete `Params` value, rather than guessing
+whether its zero values were intentional. Redis, DB, logger and callbacks
+always come from the application and are preserved.
+
+A partial file can be as small as:
+
+```json
+{
+  "log_allowed": true,
+  "limits": {"fp@host": 150},
+  "http2_fingerprint": {"mode": "observe"}
+}
+```
+
+Only `fp@host` changes in the limits map; other limits retain their values.
+Lists (`rules`, `trusted_ips`, `hard_reasons`, `skip_paths`, HTTP/2 `profiles`,
+etc.) replace the corresponding list; `[]` explicitly clears one. A nested
+`http2_fingerprint` object preserves omitted mode/profiles and the application's
+`Skip` callback. Rule fields are `match`, `name`, `action`, `bot_name`, `asns`,
+`comment`; profile fields are `browser`, `min_major`, `max_major`,
+`pseudo_header_orders`.
+
+Settings use snake_case versions of the `Params` names: for example `block_ai`,
+`cloudflare_header`, `stats_max_bytes`, `trusted_asn`, `rules_mode`,
+`shared_score_dims`, `referer_mode`, `log_path`, `store_dsn`, `store_dialect`,
+`stats_user`, `stats_password`, `base_difficulty`, `max_difficulty`, `behavior`
+and `sample_rate`. `clearance_ttl`, `token_ttl` and `window` accept positive Go
+duration strings such as `"1h"`, `"180s"` or `"1m"`, not numeric nanoseconds.
+See [botguard.example.json](botguard.example.json) for a larger example; it
+explicitly selects monitor mode.
+
+Unknown fields, nulls, invalid values, unreadable files and files over 1 MiB
+return an error; they do not silently select a weaker policy. Loading a file
+does not open stores or alter a running guard. Files are read once at startup:
+restart the application to apply edits; no recompilation is needed after the
+loader has been integrated.
+
+Then wire the guard into your server — pick your framework:
 
 ### net/http, chi, gorilla — anything http.Handler
 
@@ -260,6 +326,7 @@ policies still apply independently, as does Redis fail-open behavior.
 | `Disabled` | `false` | switch off protection, counters, Redis, statistics and endpoints. The middleware still puts passive UA classification (`Verdict.IsBot`, `Verdict.Signals`) in the context, without changing the response. Wins over `Enforce`. See [Client classification in context](#client-classification-in-context) |
 | `Enforce` | `true` | `false` counts and logs without touching anyone. **Start here**: a week of monitoring reveals who the system would have hit by mistake |
 | `LogAllowed` | `false` | also log visitors that pass. Off by default: an allow is the common case and the log grows by tens of gigabytes. Turn it on to see who holds a clearance — a passing visitor is otherwise absent from the log, which makes a working clearance look broken |
+| `LogAllowedSampleRate` | `0` | log a random share of evaluated allows when `LogAllowed` is false, e.g. `0.05` for 5%. Decisions/challenges are unchanged; challenges, blocks and HTTP/2 mismatches are logged without sampling |
 | `RefererMode` | `"inject"` | how the recovered traffic source reaches client-side analytics: `"inject"` shims `document.referrer` in the first HTML page after a pass, `"param"` redirects once adding the source as a query parameter, `"both"` does both, `"off"` restores only the `Referer` header. See [Referrer preservation](#referrer-preservation) |
 | `RefererParam` | `"bg_ref"` | query parameter name for `RefererMode: "param"` |
 | `BlockAI` | `false` | block AI crawlers (GPTBot, ClaudeBot, Bytespider). A product decision: allowing them may get you cited in assistant answers, blocking saves bandwidth |
@@ -422,6 +489,24 @@ func (m myLog) Error(msg string, kv ...any) { m.l.Errorw(msg, kv...) }
 `botguard.StdLogger` wraps the standard `log` package if you have nothing
 else. `Logger: nil` disables logging, but that also disables the stats
 page — it reads the same file.
+
+Verdict records include `path` (without the query string), `fingerprint`,
+`fingerprint_kind` (`ja4` or `http`), `http_fingerprint`, `from_cloudflare` and
+`enforced`, alongside the decision, reason, score, UA and clearance status.
+The legacy `ja4` field still contains the selected fingerprint, including an
+HTTP fallback hash; use `fingerprint_kind` to distinguish them.
+
+Behind Cloudflare, an HTTP fallback fingerprint is available even when visitor
+JA4 is not forwarded. It hashes the origin request's headers, including the
+full UA; changing those headers can split a scraper across multiple counters.
+It is a grouping signal, not proof of a human or of automation. For diagnostic
+captures, `"log_allowed_sample_rate": 0.05` records 5% of evaluated allows;
+`"log_allowed": true` records all of them. These records include the fingerprint
+and reason, including `store_error_fail_open`. `log_sample_rate` records the
+sampling probability (1 for unsampled records). Sampled allow counts are not
+total traffic counts and should not be compared directly to unsampled challenge
+counts as a challenge percentage. Disabled and skipped requests remain unlogged.
+These flags do not change protection decisions or enable a missing Logger.
 
 ---
 
