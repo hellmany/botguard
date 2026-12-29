@@ -67,7 +67,7 @@ p.Redis, p.DB, p.Logger = redisClient, sqlDB, myLogger
 p.Secret = os.Getenv("BG_SECRET")
 p.Enforce = false // application setting; the file can override it
 
-p, err := botguard.LoadParamsFile("/etc/adultgo/botguard.json", p)
+p, err := botguard.LoadParamsFile("/etc/myapp/botguard.conf", p)
 if err != nil {
     return err
 }
