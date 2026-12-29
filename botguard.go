@@ -89,6 +89,8 @@ type Config struct {
 	ConfigReloadInterval time.Duration
 	fileSource           *configFileSource
 	stats                *statsConfig
+	paramHeaders         HeaderConfig
+	trustedIPs           []string
 
 	Mode   Mode
 	Secret []byte // HMAC for tokens and cookies, at least 16 bytes
@@ -169,6 +171,18 @@ type Config struct {
 // The frontend must overwrite these headers, never pass them through from
 // the client.
 type HeaderConfig struct {
+	UserAgent               string // User-Agent
+	Referer                 string // Referer
+	ForwardedProto          string // X-Forwarded-Proto
+	CountryFallback         string // X-COUNTRYFRONT
+	Accept                  string // Accept
+	AcceptLanguage          string // Accept-Language
+	AcceptEncoding          string // Accept-Encoding
+	SecCHUA                 string // Sec-Ch-Ua
+	SecFetchMode            string // Sec-Fetch-Mode
+	SecFetchSite            string // Sec-Fetch-Site
+	UpgradeInsecureRequests string // Upgrade-Insecure-Requests
+
 	IP                string // X-Real-IP
 	ForwardedFor      string // X-Forwarded-For, used when IP is empty
 	TrustedProxyCount int    // how many rightmost XFF addresses are ours
@@ -197,6 +211,18 @@ type HeaderConfig struct {
 // only in locations where the directive is present.
 func DefaultHeaderConfig() HeaderConfig {
 	return HeaderConfig{
+		UserAgent:               "User-Agent",
+		Referer:                 "Referer",
+		ForwardedProto:          "X-Forwarded-Proto",
+		CountryFallback:         "X-COUNTRYFRONT",
+		Accept:                  "Accept",
+		AcceptLanguage:          "Accept-Language",
+		AcceptEncoding:          "Accept-Encoding",
+		SecCHUA:                 "Sec-Ch-Ua",
+		SecFetchMode:            "Sec-Fetch-Mode",
+		SecFetchSite:            "Sec-Fetch-Site",
+		UpgradeInsecureRequests: "Upgrade-Insecure-Requests",
+
 		IP:               "X-Real-IP",
 		ForwardedFor:     "X-Forwarded-For",
 		JA4:              "X-JA4",
@@ -393,6 +419,9 @@ func DefaultConfig(secret []byte) Config {
 }
 
 func (c *Config) validate() error {
+	if err := validateHeaders(c.Headers); err != nil {
+		return err
+	}
 	if c.ConfigReloadInterval < 0 {
 		return errors.New("botguard: ConfigReloadInterval must be nonnegative")
 	}
@@ -518,7 +547,7 @@ func hostOnly(h string) string {
 
 func (g *Guard) extract(r *http.Request) Signals {
 	h := g.cfg.Headers
-	ua := r.UserAgent()
+	ua := r.Header.Get(h.UserAgent)
 
 	ip := g.clientIP(r)
 	s := Signals{
@@ -527,10 +556,10 @@ func (g *Guard) extract(r *http.Request) Signals {
 		Subnet:  subnetKey(ip),
 		UA:      ua,
 		UAHash:  shortHash(ua),
-		Referer: r.Referer(),
+		Referer: r.Header.Get(h.Referer),
 		ASNOrg:  r.Header.Get(h.ASNOrg),
 		// Some frontends send the country as X-COUNTRYFRONT instead.
-		Country:   firstNonEmpty(r.Header.Get(h.Country), r.Header.Get("X-COUNTRYFRONT")),
+		Country:   firstNonEmpty(r.Header.Get(h.Country), r.Header.Get(h.CountryFallback)),
 		UsageType: strings.ToLower(strings.TrimSpace(r.Header.Get(h.UsageType))),
 		ConnType:  strings.ToLower(strings.TrimSpace(r.Header.Get(h.ConnectionType))),
 		Path:      r.URL.Path,
@@ -539,7 +568,7 @@ func (g *Guard) extract(r *http.Request) Signals {
 	s.PathHash = shortHash(r.URL.Path)
 	s.ASN = parseASN(r.Header.Get(h.ASN))
 	s.JA4 = strings.TrimSpace(r.Header.Get(h.JA4))
-	s.HTTPFP = httpFingerprint(r)
+	s.HTTPFP = httpFingerprintHeaders(r, h)
 
 	if g.trustedASN[s.ASN] {
 		// A datacenter with real people behind it: WARP, Private Relay.
@@ -632,16 +661,15 @@ func subnetKey(ip net.IP) string {
 // httpFingerprint is the fallback fingerprint when JA4 is unavailable: the
 // Accept-* headers are stable for real browsers and differ from what
 // libraries send. Weaker than JA4, but needs nothing from the frontend.
-func httpFingerprint(r *http.Request) string {
+func httpFingerprintHeaders(r *http.Request, h HeaderConfig) string {
 	var b strings.Builder
 	b.WriteString(r.Proto)
-	for _, k := range []string{"Accept", "Accept-Language", "Accept-Encoding",
-		"Sec-Ch-Ua", "Sec-Fetch-Mode", "Sec-Fetch-Site", "Upgrade-Insecure-Requests"} {
+	for _, k := range []string{h.Accept, h.AcceptLanguage, h.AcceptEncoding, h.SecCHUA, h.SecFetchMode, h.SecFetchSite, h.UpgradeInsecureRequests} {
 		b.WriteByte('|')
 		b.WriteString(r.Header.Get(k))
 	}
 	b.WriteByte('|')
-	b.WriteString(r.UserAgent())
+	b.WriteString(r.Header.Get(h.UserAgent))
 	return shortHash(b.String())
 }
 
@@ -1841,7 +1869,7 @@ func (g *Guard) saveOrigReferer(w http.ResponseWriter, r *http.Request, secure b
 		return
 	}
 	v := origRefEmpty
-	if ref := r.Referer(); ref != "" {
+	if ref := r.Header.Get(g.cfg.Headers.Referer); ref != "" {
 		v = url.QueryEscape(ref)
 	}
 	http.SetCookie(w, &http.Cookie{
@@ -1870,6 +1898,9 @@ func (g *Guard) restoreOrigReferer(w http.ResponseWriter, r *http.Request, secur
 	if c.Value == origRefEmpty {
 		// A direct visit stays direct: drop the reload's self-referral.
 		r.Header.Del("Referer")
+		if g.cfg.Headers.Referer != "" {
+			r.Header.Del(g.cfg.Headers.Referer)
+		}
 		return "", true
 	}
 	ref := validRefererValue(c.Value)
@@ -1877,6 +1908,9 @@ func (g *Guard) restoreOrigReferer(w http.ResponseWriter, r *http.Request, secur
 		return "", false
 	}
 	r.Header.Set("Referer", ref)
+	if g.cfg.Headers.Referer != "" {
+		r.Header.Set(g.cfg.Headers.Referer, ref)
+	}
 	return ref, true
 }
 
@@ -2688,6 +2722,9 @@ func (g *Guard) markTokenUsed(ctx context.Context, nonce string) bool {
 // ═══════════════════════════ MIDDLEWARE (ECHO) ═══════════════════════════
 
 func (g *Guard) shouldSkip(r *http.Request) bool {
+	if matchTrustedIP(ipString(g.clientIP(r)), g.cfg.trustedIPs) {
+		return true
+	}
 	p := r.URL.Path
 	if p == g.cfg.Challenge.VerifyPath {
 		return true

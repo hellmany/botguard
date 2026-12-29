@@ -299,6 +299,8 @@ func classifyUAWithPolicy(ua string, blockAI bool, rules []Rule, mode RulesMode)
 // Params holds the installation-specific configuration: stores, paths,
 // thresholds, mode, logger.
 type Params struct {
+	// Headers names the trusted frontend headers used to extract request signals.
+	Headers HeaderConfig
 	// ConfigReloadInterval polls a LoadParamsFile source for content changes.
 	// Zero disables watching. A changed valid file is applied atomically.
 	ConfigReloadInterval time.Duration
@@ -399,6 +401,7 @@ type Params struct {
 func DefaultParams() Params {
 	return Params{
 		Enforce:          true,
+		Headers:          DefaultHeaderConfig(),
 		HTTP2Fingerprint: DefaultHTTP2FingerprintConfig(),
 		CloudflareHeader: "CF-Ray",
 		ChallengeAt:      1.0,
@@ -507,12 +510,8 @@ func NewConfig(p Params) Config {
 
 	cfg.Network.TrustedASN = p.TrustedASN
 
-	cfg.Headers = HeaderConfig{
-		IP: "X-Real-IP", ForwardedFor: "X-Forwarded-For", JA4: "X-JA4",
-		ASN: "X-ASN", ASNOrg: "X-Organization", UsageType: "X-Usertype",
-		ConnectionType: "X-Connectiontype", Country: "X-COUNTRYCODE",
-		HTTP2Fingerprint: "X-Fingerprint", Cloudflare: p.CloudflareHeader,
-	}
+	cfg.Headers = headersFromParams(p)
+	cfg.paramHeaders = cfg.Headers
 
 	cfg.ClassifyUA = func(ua string) (UAKind, string) { return classifyUAWithPolicy(ua, p.BlockAI, p.Rules, p.RulesMode) }
 	// ASNs from custom rules override the built-in map.
@@ -534,26 +533,9 @@ func NewConfig(p Params) Config {
 
 	cfg.SkipPaths = append(cfg.SkipPaths, p.SkipPaths...)
 
-	// Own addresses bypass the guard entirely, and so does whatever the
-	// application's own SkipFunc says.
-	trusted := p.TrustedIPs
-	userSkip := p.SkipFunc
-	cfg.SkipFunc = func(r *http.Request) bool {
-		if userSkip != nil && userSkip(r) {
-			return true
-		}
-		ip := strings.TrimSpace(r.Header.Get("X-Real-IP"))
-		if ip == "" {
-			if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-				if i := strings.IndexByte(xff, ','); i > 0 {
-					ip = strings.TrimSpace(xff[:i])
-				} else {
-					ip = strings.TrimSpace(xff)
-				}
-			}
-		}
-		return matchTrustedIP(ip, trusted)
-	}
+	// Trusted IPs use the same configured address resolver as scoring.
+	cfg.trustedIPs = p.TrustedIPs
+	cfg.SkipFunc = p.SkipFunc
 
 	// Catches slow scrapers by rhythm and catalog walking.
 	cfg.Behavior.Enabled = p.Behavior

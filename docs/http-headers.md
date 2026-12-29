@@ -2,7 +2,8 @@
 
 Botguard reads metadata supplied by your trusted frontend. It does not
 perform GeoIP database lookups or reverse DNS during requests. Configure
-which headers to read through `Config.Headers` after `NewConfig(p)`.
+which headers to read through JSON `headers`, Go `Params.Headers`, or
+`Config.Headers` after `NewConfig(p)` (v0.1.10+).
 Header names are case-insensitive.
 
 ## Default headers
@@ -21,11 +22,51 @@ Header names are case-insensitive.
 | `HTTP2Fingerprint` | `X-Fingerprint` | HTTP/2 fingerprint from the frontend module |
 | `Cloudflare` | `CF-Ray` | Cloudflare marker; can be replaced with a trusted flag |
 
-`Host`, `User-Agent`, `Accept`, `Sec-Ch-Ua`, `Sec-Fetch-*`, `Referer`, cookies
-and `X-Forwarded-Proto` are also used by the guard. Their names are not
-remapped by `HeaderConfig`. `X-Forwarded-Proto: https` marks proxied requests
-as HTTPS when setting secure cookies. Preserve the visitor's Host: it affects
-per-host counters and routing.
+| `UserAgent` | `User-Agent` | UA classification, bot detection and fingerprint |
+| `Referer` | `Referer` | Traffic source and challenge referrer restoration |
+| `ForwardedProto` | `X-Forwarded-Proto` | `https` marks proxied requests as secure |
+| `CountryFallback` | `X-COUNTRYFRONT` | Fallback country header |
+| `Accept`, `AcceptLanguage`, `AcceptEncoding` | `Accept`, `Accept-Language`, `Accept-Encoding` | HTTP fallback fingerprint inputs |
+| `SecCHUA`, `SecFetchMode`, `SecFetchSite` | `Sec-Ch-Ua`, `Sec-Fetch-Mode`, `Sec-Fetch-Site` | HTTP fallback fingerprint inputs |
+| `UpgradeInsecureRequests` | `Upgrade-Insecure-Requests` | HTTP fallback fingerprint input |
+
+`Host` remains Go's `r.Host`, and cookie parsing follows standard HTTP cookie
+handling. Preserve the visitor's Host: it affects per-host counters and routing.
+Application callbacks such as `SkipFunc` receive the original request; if they
+call `r.UserAgent()` themselves, that still reads the standard `User-Agent`.
+Header remapping affects Botguard's extractor, not arbitrary application code.
+
+## Override header names in JSON
+
+```json
+{
+  "config_reload_interval": "5s",
+  "headers": {
+    "ip": "X-Visitor-IP",
+    "forwarded_for": "X-Visitor-Chain",
+    "trusted_proxy_count": 0,
+    "user_agent": "X-Visitor-UA",
+    "ja4": "X-Visitor-JA4",
+    "asn": "X-Visitor-ASN",
+    "asn_org": "X-Visitor-Organization",
+    "usage_type": "X-Visitor-Usage",
+    "connection_type": "X-Visitor-Connection",
+    "country": "X-Visitor-Country",
+    "country_fallback": "",
+    "http2_fingerprint": "X-Visitor-HTTP2",
+    "cloudflare": "X-From-Cloudflare",
+    "forwarded_proto": "X-Visitor-Proto",
+    "referer": "Referer"
+  }
+}
+```
+
+Only supplied fields change; `{}` changes nothing. An empty string disables
+reading that named header. Removing a field on reload restores its original
+application base. The full [example file](../botguard.example.json) lists
+all header settings, including the HTTP fallback fingerprint inputs.
+`trusted_proxy_count` must be a nonnegative integer; names must be valid HTTP
+header tokens. Unknown fields and `null` are rejected.
 
 An empty configurable header name disables reading that header, but may
 activate a fallback. For example, an empty `IP` still permits XFF and socket
@@ -59,12 +100,15 @@ cfg.Headers.HTTP2Fingerprint = "X-Visitor-HTTP2"
 g, err := botguard.New(p.Redis, cfg)
 ```
 
-All names except the Cloudflare marker are currently Go settings: a JSON
-`"headers"` object is **not supported** and is rejected as unknown. JSON
-`"cloudflare_header"` overrides `p.CloudflareHeader`. Set that in `Params` or
-the file rather than only assigning `cfg.Headers.Cloudflare`: reload rebuilds
-the Cloudflare setting from `Params`. Other customized `cfg.Headers` fields
-are preserved across policy reloads.
+Set `p.Headers.UserAgent`, `p.Headers.Country`, etc. before loading the file
+to establish application defaults. File fields then override them. Explicit
+`cfg.Headers` changes made after `NewConfig(p)` have the final say and remain
+in force across reloads. Avoid these final overrides for fields you want to
+control through JSON.
+
+`cloudflare_header` / `p.CloudflareHeader` remain a compatibility alias. A
+nested JSON `headers.cloudflare` wins when both appear. Prefer the nested
+field for new configurations.
 
 ### Address resolution and trusted IP skips
 
@@ -79,13 +123,9 @@ For example, `visitor, proxy-A, proxy-B` with `TrustedProxyCount=2` selects
 entry, it does not verify the proxy's network. A valid `IP` header takes
 precedence over XFF regardless of the count. IPv4 and IPv6 are supported.
 
-**Current `Params.TrustedIPs` caveat:** the skip function built by `NewConfig`
-separately reads the literal `X-Real-IP`, or the **leftmost** literal
-`X-Forwarded-For` entry. It does not use renamed `cfg.Headers` fields,
-`TrustedProxyCount` or `RemoteAddr`. If you change address header names, keep
-these standard headers synchronized at the frontend for trusted-IP skips, or
-implement a project `SkipFunc` using your trusted address source. This matters
-when assessing whether a whitelisted monitor really bypasses the guard.
+`Params.TrustedIPs` now uses this same configured address resolver, including
+custom header names, IPv6, XFF proxy count and the socket fallback. It no
+longer separately trusts literal `X-Real-IP` or the leftmost XFF entry.
 The helper accepts exact IPs and textual prefixes ending in a dot (for example
 `"192.168."`); it is not a CIDR parser. IPv6 entries should be exact addresses.
 

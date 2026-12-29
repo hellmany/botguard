@@ -33,7 +33,6 @@
   "tracking_cookie": "bg_tracking",
   "referer_mode": "inject",
   "referer_param": "bg_ref",
-  "cloudflare_header": "CF-Ray",
   "http2_fingerprint": {
     "mode": "observe",
     "profiles": [
@@ -82,5 +81,29 @@
   "contact_html": "<a href=\"mailto:support@example.com\">Contact support</a>",
   "store_dsn": "",
   "store_dialect": "",
-  "sample_rate": 1
+  "sample_rate": 1,
+  "headers": {
+    "ip": "X-Real-IP",
+    "forwarded_for": "X-Forwarded-For",
+    "trusted_proxy_count": 0,
+    "user_agent": "User-Agent",
+    "ja4": "X-JA4",
+    "asn": "X-ASN",
+    "asn_org": "X-Organization",
+    "usage_type": "X-Usertype",
+    "connection_type": "X-Connectiontype",
+    "country": "X-COUNTRYCODE",
+    "country_fallback": "X-COUNTRYFRONT",
+    "http2_fingerprint": "X-Fingerprint",
+    "cloudflare": "CF-Ray",
+    "forwarded_proto": "X-Forwarded-Proto",
+    "referer": "Referer",
+    "accept": "Accept",
+    "accept_language": "Accept-Language",
+    "accept_encoding": "Accept-Encoding",
+    "sec_ch_ua": "Sec-Ch-Ua",
+    "sec_fetch_mode": "Sec-Fetch-Mode",
+    "sec_fetch_site": "Sec-Fetch-Site",
+    "upgrade_insecure_requests": "Upgrade-Insecure-Requests"
+  }
 }

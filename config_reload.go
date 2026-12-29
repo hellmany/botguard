@@ -17,19 +17,21 @@ type guardVersion struct {
 }
 
 type configReloader struct {
-	mu        sync.RWMutex
-	current   *guardVersion
-	source    configFileSource
-	digest    [32]byte
-	exists    bool
-	lastError string
-	stop      chan struct{}
-	done      chan struct{}
-	retired   sync.WaitGroup
+	runtimeHeaders HeaderConfig
+	paramHeaders   HeaderConfig
+	mu             sync.RWMutex
+	current        *guardVersion
+	source         configFileSource
+	digest         [32]byte
+	exists         bool
+	lastError      string
+	stop           chan struct{}
+	done           chan struct{}
+	retired        sync.WaitGroup
 }
 
 func newReloadingGuard(initial *Guard, source *configFileSource) *Guard {
-	r := &configReloader{current: &guardVersion{guard: initial}, source: *source,
+	r := &configReloader{runtimeHeaders: initial.cfg.Headers, paramHeaders: initial.cfg.paramHeaders, current: &guardVersion{guard: initial}, source: *source,
 		digest: source.digest, exists: source.exists, stop: make(chan struct{}), done: make(chan struct{})}
 	root := &Guard{cfg: initial.cfg, reloader: r}
 	go r.run(initial.cfg.ConfigReloadInterval)
@@ -105,6 +107,7 @@ func (r *configReloader) check() time.Duration {
 	p.configFile = &r.source
 	cfg := NewConfig(p)
 	cfg = preserveRuntimeConfig(cfg, previous.cfg)
+	cfg.Headers = preserveHeaderOverrides(cfg.Headers, r.runtimeHeaders, r.paramHeaders)
 	next, err := newGuard(previous.store.rdb, cfg, previous)
 	if err != nil {
 		r.report(previous, err)
@@ -144,9 +147,6 @@ func preserveRuntimeConfig(next, previous Config) Config {
 	trusted := next.Network.TrustedASN
 	next.Network = previous.Network
 	next.Network.TrustedASN = trusted
-	cloudflare := next.Headers.Cloudflare
-	next.Headers = previous.Headers
-	next.Headers.Cloudflare = cloudflare
 	behavior := next.Behavior.Enabled
 	next.Behavior = previous.Behavior
 	next.Behavior.Enabled = behavior

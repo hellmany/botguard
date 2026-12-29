@@ -110,6 +110,7 @@ An application can choose different base values.
 | `skip_paths` | string list, no extras | Additional path prefixes that bypass checks |
 | `rules_mode` | `"append"` by effective default, or `"override"` | Extend or replace built-in UA classification |
 | `rules` | object list, empty | Custom rules; first match wins |
+| `headers` | object | Partial mapping of all signal headers; see [header guide](http-headers.md) |
 | `cloudflare_header` | string, `"CF-Ray"` | Trusted header marking Cloudflare traffic |
 | `http2_fingerprint` | object | `mode` and `profiles`; see below |
 | `tracking_cookie` | string, empty | Optional per-browser tracking cookie name |
@@ -193,8 +194,8 @@ A positive interval requires a source from `LoadParamsFile`.
 
 Observe `config_reloaded` / `config_reload_failed` in your application's logger.
 Keep your previous file for rollback and replace the active file atomically
-when possible. Changes to Go callbacks, connection objects or most header
-names require an application rebuild/restart, not a JSON edit.
+when possible. Header names in `headers` reload with the policy. Changes to Go callbacks
+or connection objects require an application rebuild/restart.
 
 ## Common recipes
 

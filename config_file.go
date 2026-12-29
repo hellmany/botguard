@@ -93,6 +93,12 @@ func decodeParamsFile(path string, data []byte, p Params) (Params, error) {
 	}
 	overlayParam(&p.Disabled, file.Disabled)
 	overlayParam(&p.CloudflareHeader, file.CloudflareHeader)
+	if file.Headers != nil {
+		file.Headers.apply(&p.Headers)
+		if file.Headers.Cloudflare != nil {
+			p.CloudflareHeader = *file.Headers.Cloudflare
+		}
+	}
 	overlayParam(&p.TrackingCookie, file.TrackingCookie)
 	overlayParam(&p.SharedScoreDims, file.SharedScoreDims)
 	overlayParam(&p.RefererMode, file.RefererMode)
@@ -172,6 +178,7 @@ func overlayParam[T any](dst *T, src *T) {
 // Only settings belong in JSON. Redis, DB, Logger and callbacks stay supplied
 // by the application and cannot be replaced with file data.
 type paramsFile struct {
+	Headers              *fileHeaders          `json:"headers"`
 	ConfigReloadInterval *reloadInterval       `json:"config_reload_interval"`
 	Enforce              *bool                 `json:"enforce"`
 	Disabled             *bool                 `json:"disabled"`
@@ -269,6 +276,9 @@ func rejectConfigNull(v any, path string) error {
 }
 
 func (f paramsFile) validate(p Params) error {
+	if err := validateHeaders(headersFromParams(p)); err != nil {
+		return err
+	}
 	if f.LogAllowedSampleRate != nil && (p.LogAllowedSampleRate < 0 || p.LogAllowedSampleRate > 1) {
 		return errors.New("log_allowed_sample_rate must be between 0 and 1")
 	}

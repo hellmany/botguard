@@ -23,6 +23,16 @@ go get github.com/hellmany/botguard/fiber     # Fiber v2 adapter
 
 ## Requirements
 
+For nginx deployments, see the [complete nginx setup and proxy example](docs/nginx.md).
+We use [phuslu/nginx-ssl-fingerprint](https://github.com/phuslu/nginx-ssl-fingerprint)
+in production to capture TLS/HTTP2 fingerprints. Install its supported nginx/OpenSSL
+build for JA3/JA4; stock nginx does not provide these variables. Botguard uses
+JA4 for TLS scoring and falls back to HTTP headers when it is unavailable.
+For country/ASN metadata, use
+[ngx_http_geoip2_module](https://github.com/leev/ngx_http_geoip2_module) with MMDB
+files such as [DB-IP's databases](https://db-ip.com/db/).
+
+
 - **Redis** — counters and challenge state. Required.
 - **MySQL, PostgreSQL or SQLite** — fingerprint/User-Agent pair collection.
   Optional; the dialect is detected from the driver.
@@ -39,6 +49,7 @@ go get github.com/hellmany/botguard/fiber     # Fiber v2 adapter
 
 - [Configuration guide: complete JSON, overrides and recipes](docs/configuration.md)
 - [HTTP headers, nginx and Cloudflare](docs/http-headers.md)
+- [nginx setup: fingerprint module, GeoIP2, DB-IP and backend proxy](docs/nginx.md)
 - [Copyable configuration file](botguard.example.json)
 - [Parameter reference](#parameters-botguardparams)
 
@@ -64,7 +75,8 @@ if err != nil {
 
 See the [configuration guide](docs/configuration.md) for a complete example,
 every supported JSON setting, override rules and operational recipes.
-Header names are configured separately through [`Config.Headers`](docs/http-headers.md).
+Header names are configurable through JSON `headers`, `Params.Headers` or
+[`Config.Headers`](docs/http-headers.md), including User-Agent, JA4, country and ASN.
 
 `LoadParamsFile` applies file settings over the application's existing parameters.
 Priority is **file → application settings → module defaults**. Start the
@@ -377,6 +389,29 @@ policies still apply independently, as does Redis fail-open behavior.
 ---
 
 ## Parameters (`botguard.Params`)
+
+### Input header names (`Headers`)
+
+Every signal header is configurable through `Params.Headers` or the file's
+`headers` object (v0.1.10+). Omitted fields keep their defaults; empty strings
+disable reading the named field. These settings follow config reloads.
+
+```json
+{
+  "headers": {
+    "user_agent": "User-Agent",
+    "ja4": "X-JA4",
+    "country": "X-COUNTRYCODE",
+    "asn": "X-ASN",
+    "asn_org": "X-Organization",
+    "ip": "X-Real-IP",
+    "http2_fingerprint": "X-Fingerprint"
+  }
+}
+```
+
+See the [complete header mapping](docs/http-headers.md) and
+[nginx backend proxy example](examples/nginx.conf).
 
 ### Required
 

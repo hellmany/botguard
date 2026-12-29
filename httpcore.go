@@ -17,8 +17,8 @@ import (
 
 // secureReq reports whether the request arrived over HTTPS, directly or via a
 // proxy that forwards the scheme.
-func secureReq(r *http.Request) bool {
-	return r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
+func (g *Guard) secureReq(r *http.Request) bool {
+	return r.TLS != nil || strings.EqualFold(r.Header.Get(g.cfg.Headers.ForwardedProto), "https")
 }
 
 type verdictCtxKey struct{}
@@ -90,7 +90,7 @@ func (g *Guard) HTTPMiddleware(next http.Handler) http.Handler {
 
 		// Before any branch: the first response, a challenge included,
 		// carries the tracking id.
-		g.ensureTrackingCookie(w, r, secureReq(r))
+		g.ensureTrackingCookie(w, r, g.secureReq(r))
 
 		if g.cfg.Mode == ModeMonitor {
 			w.Header().Set("X-BG-Mode", "monitor")
@@ -130,7 +130,7 @@ func (g *Guard) HTTPMiddleware(next http.Handler) http.Handler {
 			}
 			// Stash the traffic source; it is restored once the visitor is
 			// through (see origRefCookie).
-			g.saveOrigReferer(w, r, secureReq(r))
+			g.saveOrigReferer(w, r, g.secureReq(r))
 
 			// The stage rises with the score.
 			eff := g.effChallengeScore(v)
@@ -177,7 +177,7 @@ func (g *Guard) HTTPMiddleware(next http.Handler) http.Handler {
 			}
 		}
 
-		if ref, ok := g.restoreOrigReferer(w, r, secureReq(r)); ok {
+		if ref, ok := g.restoreOrigReferer(w, r, g.secureReq(r)); ok {
 			// The verdict was logged with the pre-restore referrer.
 			if ref != v.Signals.Referer {
 				g.logRefRestored(v, ref)
@@ -200,7 +200,7 @@ func (g *Guard) VerifyHTTP(w http.ResponseWriter, r *http.Request) {
 func (g *Guard) verifyHTTP(w http.ResponseWriter, r *http.Request) {
 	// The verify endpoints bypass the middleware, so the tracking id is
 	// mirrored here as well.
-	g.ensureTrackingCookie(w, r, secureReq(r))
+	g.ensureTrackingCookie(w, r, g.secureReq(r))
 	// Not r.Context(), see HTTPMiddleware.
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
@@ -255,7 +255,7 @@ func (g *Guard) verifyHTTP(w http.ResponseWriter, r *http.Request) {
 	if g.cfg.OnChallengeResult != nil {
 		g.cfg.OnChallengeResult(true, "solved", s)
 	}
-	g.issueClearance(w, s, secureReq(r))
+	g.issueClearance(w, s, g.secureReq(r))
 	writeJSONOK(w)
 }
 
@@ -265,7 +265,7 @@ func (g *Guard) CheckboxHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (g *Guard) checkboxHTTP(w http.ResponseWriter, r *http.Request) {
-	g.ensureTrackingCookie(w, r, secureReq(r))
+	g.ensureTrackingCookie(w, r, g.secureReq(r))
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	s := g.extract(r)
@@ -310,7 +310,7 @@ func (g *Guard) checkboxHTTP(w http.ResponseWriter, r *http.Request) {
 	if g.cfg.OnChallengeResult != nil {
 		g.cfg.OnChallengeResult(true, "checkbox solved", s)
 	}
-	g.issueClearance(w, s, secureReq(r))
+	g.issueClearance(w, s, g.secureReq(r))
 	writeJSONOK(w)
 }
 
@@ -320,7 +320,7 @@ func (g *Guard) CaptchaHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (g *Guard) captchaHTTP(w http.ResponseWriter, r *http.Request) {
-	g.ensureTrackingCookie(w, r, secureReq(r))
+	g.ensureTrackingCookie(w, r, g.secureReq(r))
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	s := g.extract(r)
@@ -328,7 +328,7 @@ func (g *Guard) captchaHTTP(w http.ResponseWriter, r *http.Request) {
 	t, ok := g.parseCaptchaToken(r.FormValue("ct"))
 	if !ok {
 		g.noteChallengeFail(ctx, s)
-		g.renderCaptcha(w, s, safeDest(r.Referer()), "Session expired, try again.")
+		g.renderCaptcha(w, s, safeDest(r.Header.Get(g.cfg.Headers.Referer)), "Session expired, try again.")
 		return
 	}
 	// The captcha lives as long as a proof-of-work token.
@@ -357,10 +357,10 @@ func (g *Guard) captchaHTTP(w http.ResponseWriter, r *http.Request) {
 	if g.cfg.OnChallengeResult != nil {
 		g.cfg.OnChallengeResult(true, "captcha solved", s)
 	}
-	g.issueClearance(w, s, secureReq(r))
+	g.issueClearance(w, s, g.secureReq(r))
 	back := safeDest(t.Dest)
 	if back == "" {
-		back = safeDest(r.Referer())
+		back = safeDest(r.Header.Get(g.cfg.Headers.Referer))
 	}
 	if back == "" {
 		back = "/"
