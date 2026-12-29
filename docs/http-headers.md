@@ -21,7 +21,6 @@ Header names are case-insensitive.
 | `Country` | `X-COUNTRYCODE` | Country code; extraction also falls back to `X-COUNTRYFRONT` |
 | `HTTP2Fingerprint` | `X-Fingerprint` | HTTP/2 fingerprint from the frontend module |
 | `Cloudflare` | `CF-Ray` | Cloudflare marker; can be replaced with a trusted flag |
-
 | `UserAgent` | `User-Agent` | UA classification, bot detection and fingerprint |
 | `Referer` | `Referer` | Traffic source and challenge referrer restoration |
 | `ForwardedProto` | `X-Forwarded-Proto` | `https` marks proxied requests as secure |
