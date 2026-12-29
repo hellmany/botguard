@@ -1,4 +1,5 @@
 {
+  "config_reload_interval": "0s",
   "enforce": false,
   "log_allowed": false,
   "log_allowed_sample_rate": 0,

@@ -36,6 +36,8 @@ var bgStatsMaxBytes int64 = 2 << 30 // 2 GB
 
 // InitStats configures the stats page from the application parameters.
 func InitStats(p Params) {
+	statsConfigMu.Lock()
+	defer statsConfigMu.Unlock()
 	if p.LogPath != "" {
 		bgLogPath = p.LogPath
 	}
@@ -70,22 +72,22 @@ func stageOf(reason string) string {
 
 // stageShownFor reports which stage the client saw, mirroring the middleware:
 // captcha by score, then checkbox by score or by a hard reason.
-func stageShownFor(score float64, reason string) string {
+func (c statsConfig) stageShownFor(score float64, reason string) string {
 	switch {
 	// A threshold of 0 means the stage is disabled.
-	case bgCaptchaAt > 0 && score >= bgCaptchaAt:
+	case c.captchaAt > 0 && score >= c.captchaAt:
 		return "captcha"
-	case bgCheckboxAt > 0 && score >= bgCheckboxAt:
+	case c.checkboxAt > 0 && score >= c.checkboxAt:
 		return "checkbox"
-	case isHardReasonName(reason):
+	case c.isHardReasonName(reason):
 		return "checkbox (by reason)"
 	default:
 		return "PoW"
 	}
 }
 
-func isHardReasonName(reason string) bool {
-	for _, hr := range bgHardReasons {
+func (c statsConfig) isHardReasonName(reason string) bool {
+	for _, hr := range c.hardReasons {
 		if hr != "" && strings.HasPrefix(reason, hr) {
 			return true
 		}
@@ -198,14 +200,14 @@ type bgChallengeStats struct {
 }
 
 // challengeStats reads the cumulative challenge counters from the store.
-func challengeStats() bgChallengeStats {
+func (c statsConfig) challengeStats() bgChallengeStats {
 	var s bgChallengeStats
-	if bgStoreDB == nil {
+	if c.storeDB == nil {
 		s.Err = "no database connection"
 		return s
 	}
-	row := bgStoreDB.QueryRow(`SELECT COALESCE(SUM(challenged),0), COALESCE(SUM(solved),0),
-	    COALESCE(SUM(failed),0), COALESCE(SUM(allowed),0) FROM ` + bgStoreTable)
+	row := c.storeDB.QueryRow(`SELECT COALESCE(SUM(challenged),0), COALESCE(SUM(solved),0),
+	    COALESCE(SUM(failed),0), COALESCE(SUM(allowed),0) FROM ` + c.storeTable)
 	if err := row.Scan(&s.Challenged, &s.Solved, &s.Failed, &s.Allowed); err != nil {
 		s.Err = err.Error()
 		return s
@@ -218,8 +220,8 @@ func challengeStats() bgChallengeStats {
 
 // collectBGStats reads the tail of the log and aggregates the records of the
 // last hours hours.
-func collectBGStats(hours int) (*bgStats, error) {
-	f, err := os.Open(bgLogPath)
+func (c statsConfig) collectBGStats(hours int) (*bgStats, error) {
+	f, err := os.Open(c.logPath)
 	if err != nil {
 		return nil, err
 	}
@@ -230,8 +232,8 @@ func collectBGStats(hours int) (*bgStats, error) {
 		return nil, err
 	}
 	st := &bgStats{Hours: hours}
-	if fi.Size() > bgStatsMaxBytes {
-		if _, err := f.Seek(-bgStatsMaxBytes, 2); err != nil {
+	if fi.Size() > c.maxBytes {
+		if _, err := f.Seek(-c.maxBytes, 2); err != nil {
 			return nil, err
 		}
 		st.Truncated = true
@@ -331,7 +333,7 @@ func collectBGStats(hours int) (*bgStats, error) {
 		case "challenge":
 			challengedUA.add(ua)
 			challengedIP.add(ipLabel)
-			stage := stageShownFor(r.Score, r.Reason)
+			stage := c.stageShownFor(r.Score, r.Reason)
 			if r.HTTP2Checkbox {
 				stage = "checkbox (HTTP/2)"
 			}
@@ -406,14 +408,14 @@ func collectBGStats(hours int) (*bgStats, error) {
 	for d, c := range byDec {
 		st.ByDecision[d] = c.topN(12)
 	}
-	st.Challenge = challengeStats()
+	st.Challenge = c.challengeStats()
 	return st, nil
 }
 
 // noteStatsReset marks the moment of the reset in the cleared log.
-func noteStatsReset() {
-	if bgLogger != nil {
-		bgLogger.Info("stats_reset", "decision", "-", "reason", "log cleared")
+func (c statsConfig) noteStatsReset() {
+	if c.logger != nil {
+		c.logger.Info("stats_reset", "decision", "-", "reason", "log cleared")
 	}
 }
 
@@ -433,7 +435,7 @@ func truncUA(s string, n int) string {
 	return s
 }
 
-func renderBGStatsHTML(st *bgStats) string {
+func (c statsConfig) renderBGStatsHTML(st *bgStats) string {
 	var b strings.Builder
 	b.WriteString(`<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -472,7 +474,7 @@ a{color:#0066cc;text-decoration:none}.nav a{margin-right:12px}
 	if st.Truncated {
 		fmt.Fprintf(&b, `<div class="warn">The log is larger than %d MB — only the tail was read, `+
 			`so early records in the period may be missing. Raise StatsMaxBytes to cover it.</div>`,
-			bgStatsMaxBytes>>20)
+			c.maxBytes>>20)
 	}
 	if st.Total == 0 {
 		b.WriteString(`<p>No records in the selected period.</p></body></html>`)
@@ -586,3 +588,12 @@ func card(b *strings.Builder, title string, rows []bgPair, total int) {
 	}
 	b.WriteString(`</table></div>`)
 }
+
+func stageShownFor(score float64, reason string) string {
+	return globalStatsConfig().stageShownFor(score, reason)
+}
+func isHardReasonName(reason string) bool        { return globalStatsConfig().isHardReasonName(reason) }
+func challengeStats() bgChallengeStats           { return globalStatsConfig().challengeStats() }
+func collectBGStats(hours int) (*bgStats, error) { return globalStatsConfig().collectBGStats(hours) }
+func noteStatsReset()                            { globalStatsConfig().noteStatsReset() }
+func renderBGStatsHTML(st *bgStats) string       { return globalStatsConfig().renderBGStatsHTML(st) }

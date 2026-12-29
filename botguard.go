@@ -43,6 +43,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -85,6 +86,10 @@ func (a Action) String() string {
 }
 
 type Config struct {
+	ConfigReloadInterval time.Duration
+	fileSource           *configFileSource
+	stats                *statsConfig
+
 	Mode   Mode
 	Secret []byte // HMAC for tokens and cookies, at least 16 bytes
 
@@ -388,6 +393,12 @@ func DefaultConfig(secret []byte) Config {
 }
 
 func (c *Config) validate() error {
+	if c.ConfigReloadInterval < 0 {
+		return errors.New("botguard: ConfigReloadInterval must be nonnegative")
+	}
+	if c.ConfigReloadInterval > 0 && c.fileSource == nil {
+		return errors.New("botguard: ConfigReloadInterval requires LoadParamsFile")
+	}
 	if c.LogAllowedSampleRate < 0 || c.LogAllowedSampleRate > 1 || math.IsNaN(c.LogAllowedSampleRate) {
 		return errors.New("botguard: LogAllowedSampleRate must be between 0 and 1")
 	}
@@ -2202,6 +2213,10 @@ func (v Verdict) Explain() string {
 }
 
 type Guard struct {
+	reloader  *configReloader
+	closeOnce sync.Once
+	fpOwner   *sharedFingerprintStore
+
 	cfg          Config
 	store        *store
 	fps          *fingerprintStore
@@ -2218,6 +2233,17 @@ type Guard struct {
 }
 
 func New(rdb redis.UniversalClient, cfg Config) (*Guard, error) {
+	g, err := newGuard(rdb, cfg, nil)
+	if err != nil {
+		return nil, err
+	}
+	if cfg.ConfigReloadInterval <= 0 {
+		return g, nil
+	}
+	return newReloadingGuard(g, cfg.fileSource), nil
+}
+
+func newGuard(rdb redis.UniversalClient, cfg Config, previous *Guard) (*Guard, error) {
 	if err := cfg.validate(); err != nil {
 		return nil, err
 	}
@@ -2263,16 +2289,55 @@ func New(rdb redis.UniversalClient, cfg Config) (*Guard, error) {
 	if g.log == nil {
 		g.log = nopLogger{}
 	}
-	g.fps = newFingerprintStore(cfg.Store, cfg.OnError)
+	if previous != nil && sameFingerprintStore(cfg.Store, previous.cfg.Store) {
+		g.fps, g.fpOwner = previous.fps, previous.fpOwner
+		g.fpOwner.refs.Add(1)
+	} else {
+		g.fps = newFingerprintStore(cfg.Store, cfg.OnError)
+		g.fpOwner = &sharedFingerprintStore{store: g.fps}
+		g.fpOwner.refs.Store(1)
+	}
 	return g, nil
 }
 
 // Close stops the background tasks and flushes the remaining stats.
-func (g *Guard) Close() { g.fps.close() }
+func (g *Guard) Close() {
+	g.closeOnce.Do(func() {
+		if g.reloader != nil {
+			g.reloader.close()
+			return
+		}
+		if g.fpOwner != nil {
+			if g.fpOwner.refs.Add(-1) == 0 {
+				g.fpOwner.store.close()
+			}
+		} else {
+			g.fps.close()
+		}
+	})
+}
+
+type sharedFingerprintStore struct {
+	store *fingerprintStore
+	refs  atomic.Int64
+}
+
+func sameFingerprintStore(a, b FingerprintStoreConfig) bool {
+	// Sampling happens in recordFP, not in the store worker.
+	a.SampleRate, b.SampleRate = 0, 0
+	return a == b
+}
 
 // DroppedFingerprintEvents reports how many observations were lost to buffer
 // overflow.
-func (g *Guard) DroppedFingerprintEvents() uint64 { return g.fps.Dropped() }
+func (g *Guard) DroppedFingerprintEvents() uint64 {
+	current, release := g.acquire()
+	defer release()
+	if current == nil {
+		return 0
+	}
+	return current.fps.Dropped()
+}
 
 func orDash(s string) string {
 	if s == "" {
@@ -2292,6 +2357,15 @@ func toSet(list []uint32) map[uint32]bool {
 // Evaluate makes the decision. Its only side effect is incrementing the
 // counters.
 func (g *Guard) Evaluate(ctx context.Context, r *http.Request) Verdict {
+	current, release := g.acquire()
+	defer release()
+	if current == nil {
+		return Verdict{Decision: TooMany, Reason: "closed"}
+	}
+	return current.evaluate(ctx, r)
+}
+
+func (g *Guard) evaluate(ctx context.Context, r *http.Request) Verdict {
 	if g.Disabled() {
 		return g.passiveVerdict(r, "disabled")
 	}

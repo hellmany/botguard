@@ -46,6 +46,16 @@ func writeJSONOK(w http.ResponseWriter) {
 // on skipped requests it only attaches a passive verdict: no stores or log.
 func (g *Guard) HTTPMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		current, release := g.acquire()
+		defer release()
+		if current == nil {
+			httpError(w, http.StatusServiceUnavailable, "botguard closed")
+			return
+		}
+		if current != g {
+			current.HTTPMiddleware(next).ServeHTTP(w, r)
+			return
+		}
 		if g.Disabled() {
 			v := g.passiveVerdict(r, "disabled")
 			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), verdictCtxKey{}, v)))
@@ -184,6 +194,10 @@ func (g *Guard) HTTPMiddleware(next http.Handler) http.Handler {
 
 // VerifyHTTP serves the proof-of-work submission.
 func (g *Guard) VerifyHTTP(w http.ResponseWriter, r *http.Request) {
+	g.serveCurrent(w, r, (*Guard).verifyHTTP)
+}
+
+func (g *Guard) verifyHTTP(w http.ResponseWriter, r *http.Request) {
 	// The verify endpoints bypass the middleware, so the tracking id is
 	// mirrored here as well.
 	g.ensureTrackingCookie(w, r, secureReq(r))
@@ -247,6 +261,10 @@ func (g *Guard) VerifyHTTP(w http.ResponseWriter, r *http.Request) {
 
 // CheckboxHTTP serves the checkbox result submission.
 func (g *Guard) CheckboxHTTP(w http.ResponseWriter, r *http.Request) {
+	g.serveCurrent(w, r, (*Guard).checkboxHTTP)
+}
+
+func (g *Guard) checkboxHTTP(w http.ResponseWriter, r *http.Request) {
 	g.ensureTrackingCookie(w, r, secureReq(r))
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
@@ -298,6 +316,10 @@ func (g *Guard) CheckboxHTTP(w http.ResponseWriter, r *http.Request) {
 
 // CaptchaHTTP serves the captcha answer submission.
 func (g *Guard) CaptchaHTTP(w http.ResponseWriter, r *http.Request) {
+	g.serveCurrent(w, r, (*Guard).captchaHTTP)
+}
+
+func (g *Guard) captchaHTTP(w http.ResponseWriter, r *http.Request) {
 	g.ensureTrackingCookie(w, r, secureReq(r))
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
@@ -348,17 +370,29 @@ func (g *Guard) CaptchaHTTP(w http.ResponseWriter, r *http.Request) {
 
 // TestCheckboxHTTP shows the checkbox page without waiting to exceed a limit.
 func (g *Guard) TestCheckboxHTTP(w http.ResponseWriter, r *http.Request) {
+	g.serveCurrent(w, r, (*Guard).testCheckboxHTTP)
+}
+
+func (g *Guard) testCheckboxHTTP(w http.ResponseWriter, r *http.Request) {
 	g.renderCheckbox(w, g.extract(r))
 }
 
 // TestCaptchaHTTP shows the captcha page.
 func (g *Guard) TestCaptchaHTTP(w http.ResponseWriter, r *http.Request) {
+	g.serveCurrent(w, r, (*Guard).testCaptchaHTTP)
+}
+
+func (g *Guard) testCaptchaHTTP(w http.ResponseWriter, r *http.Request) {
 	g.renderCaptcha(w, g.extract(r), "/", "")
 }
 
 // TestChallengeHTTP shows the proof-of-work page, or a confirmation once the
 // clearance cookie is set (otherwise location.reload() would spin forever).
 func (g *Guard) TestChallengeHTTP(w http.ResponseWriter, r *http.Request) {
+	g.serveCurrent(w, r, (*Guard).testChallengeHTTP)
+}
+
+func (g *Guard) testChallengeHTTP(w http.ResponseWriter, r *http.Request) {
 	s := g.extract(r)
 	if g.hasClearance(r, s) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -381,25 +415,31 @@ type Route struct {
 	Handler http.HandlerFunc
 }
 
-// Disabled reports ModeOff: the middleware is a pass-through and no routes
-// should be registered.
-func (g *Guard) Disabled() bool { return g.cfg.Mode == ModeOff }
+// Disabled reports ModeOff. A watched guard keeps dormant endpoint routes
+// registered so a later valid configuration can enable protection.
+func (g *Guard) Disabled() bool {
+	current, release := g.acquire()
+	defer release()
+	return current == nil || current.cfg.Mode == ModeOff
+}
 
 // Routes lists the endpoints: the three verification POSTs, the test pages
-// and the stats page. Empty in ModeOff.
+// and the stats page. Empty in ModeOff unless file watching is enabled.
 func (g *Guard) Routes() []Route {
-	if g.Disabled() {
+	current, release := g.acquire()
+	defer release()
+	if current == nil || (current.cfg.Mode == ModeOff && g.reloader == nil) {
 		return nil
 	}
 	return []Route{
-		{http.MethodPost, g.cfg.Challenge.VerifyPath, g.VerifyHTTP},
-		{http.MethodPost, g.cfg.Challenge.CaptchaPath, g.CaptchaHTTP},
-		{http.MethodPost, g.cfg.Challenge.CheckboxPath, g.CheckboxHTTP},
+		{http.MethodPost, current.cfg.Challenge.VerifyPath, g.VerifyHTTP},
+		{http.MethodPost, current.cfg.Challenge.CaptchaPath, g.CaptchaHTTP},
+		{http.MethodPost, current.cfg.Challenge.CheckboxPath, g.CheckboxHTTP},
 		{http.MethodGet, "/__bg/test-checkbox", g.TestCheckboxHTTP},
 		{http.MethodGet, "/__bg/test-captcha", g.TestCaptchaHTTP},
 		{http.MethodGet, "/__bg/test-challenge", g.TestChallengeHTTP},
-		{http.MethodGet, "/__bg/stats", StatsHTTP},
-		{http.MethodPost, "/__bg/stats/reset", StatsResetHTTP},
+		{http.MethodGet, "/__bg/stats", g.StatsHTTP},
+		{http.MethodPost, "/__bg/stats/reset", g.StatsResetHTTP},
 	}
 }
 
@@ -434,22 +474,22 @@ func (g *Guard) RegisterMux(mux *http.ServeMux) {
 
 // ─── stats over plain net/http ───
 
-func statsAuthOK(r *http.Request) bool {
-	if bgStatsUser == "" && bgStatsPass == "" {
+func (c statsConfig) authOK(r *http.Request) bool {
+	if c.user == "" && c.password == "" {
 		return true // no password set
 	}
 	u, pw, ok := r.BasicAuth()
 	if !ok {
 		return false
 	}
-	return subtle.ConstantTimeCompare([]byte(u), []byte(bgStatsUser)) == 1 &&
-		subtle.ConstantTimeCompare([]byte(pw), []byte(bgStatsPass)) == 1
+	return subtle.ConstantTimeCompare([]byte(u), []byte(c.user)) == 1 &&
+		subtle.ConstantTimeCompare([]byte(pw), []byte(c.password)) == 1
 }
 
 // requireStatsAuth returns 401 with a password prompt if the credentials do
 // not match.
-func requireStatsAuth(w http.ResponseWriter, r *http.Request) bool {
-	if statsAuthOK(r) {
+func (c statsConfig) requireAuth(w http.ResponseWriter, r *http.Request) bool {
+	if c.authOK(r) {
 		return true
 	}
 	w.Header().Set("WWW-Authenticate", `Basic realm="botguard stats"`)
@@ -459,32 +499,32 @@ func requireStatsAuth(w http.ResponseWriter, r *http.Request) bool {
 
 // StatsResetHTTP serves POST /__bg/stats/reset and clears the verdict log.
 // POST only, so a crawler cannot trigger it.
-func StatsResetHTTP(w http.ResponseWriter, r *http.Request) {
-	if !requireStatsAuth(w, r) {
+func (c statsConfig) resetHTTP(w http.ResponseWriter, r *http.Request) {
+	if !c.requireAuth(w, r) {
 		return
 	}
 	// Truncate rather than delete: the logger keeps the file open.
-	if err := os.Truncate(bgLogPath, 0); err != nil {
+	if err := os.Truncate(c.logPath, 0); err != nil {
 		http.Error(w, "could not clear the log: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
 	// The pass-rate card is summed from the fingerprint table, so the log
 	// alone is not enough: zero the counters too. The pairs and their
 	// verdict labels stay — those are knowledge, not statistics.
-	if bgStoreDB != nil {
-		if _, err := bgStoreDB.Exec(`UPDATE ` + bgStoreTable +
+	if c.storeDB != nil {
+		if _, err := c.storeDB.Exec(`UPDATE ` + c.storeTable +
 			` SET hits = 0, challenged = 0, solved = 0, failed = 0, allowed = 0`); err != nil {
 			http.Error(w, "log cleared, but counters not: "+err.Error(), http.StatusInternalServerError)
 			return
 		}
 	}
-	noteStatsReset()
+	c.noteStatsReset()
 	http.Redirect(w, r, "/__bg/stats?force=1", http.StatusSeeOther)
 }
 
 // StatsHTTP serves GET /__bg/stats.
-func StatsHTTP(w http.ResponseWriter, r *http.Request) {
-	if !requireStatsAuth(w, r) {
+func (c statsConfig) serveHTTP(w http.ResponseWriter, r *http.Request) {
+	if !c.requireAuth(w, r) {
 		return
 	}
 	hours := 1
@@ -493,7 +533,7 @@ func StatsHTTP(w http.ResponseWriter, r *http.Request) {
 			hours = n
 		}
 	}
-	st, err := collectBGStats(hours)
+	st, err := c.collectBGStats(hours)
 	if err != nil {
 		http.Error(w, "could not read the log: "+err.Error(), http.StatusInternalServerError)
 		return
@@ -509,5 +549,12 @@ func StatsHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_, _ = w.Write([]byte(renderBGStatsHTML(st)))
+	_, _ = w.Write([]byte(c.renderBGStatsHTML(st)))
 }
+
+func statsAuthOK(r *http.Request) bool { return globalStatsConfig().authOK(r) }
+func requireStatsAuth(w http.ResponseWriter, r *http.Request) bool {
+	return globalStatsConfig().requireAuth(w, r)
+}
+func StatsHTTP(w http.ResponseWriter, r *http.Request)      { globalStatsConfig().serveHTTP(w, r) }
+func StatsResetHTTP(w http.ResponseWriter, r *http.Request) { globalStatsConfig().resetHTTP(w, r) }

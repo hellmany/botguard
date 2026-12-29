@@ -221,6 +221,10 @@ func matchBadByUA(l string) string {
 // classifyUAlib combines mileusna and crawlerdetect. It returns the kind and the
 // bot name.
 func classifyUAlib(ua string) (UAKind, string) {
+	return classifyUAWithPolicy(ua, blockAICrawlers, customRules, customRulesMode)
+}
+
+func classifyUAWithPolicy(ua string, blockAI bool, rules []Rule, mode RulesMode) (UAKind, string) {
 	if strings.TrimSpace(ua) == "" {
 		return UAEmpty, ""
 	}
@@ -229,11 +233,11 @@ func classifyUAlib(ua string) (UAKind, string) {
 	l := strings.ToLower(ua)
 
 	// Custom rules override the built-in maps.
-	if r := matchRules(customRules, ua, name); r != nil {
+	if r := matchRules(rules, ua, name); r != nil {
 		return r.kindOf()
 	}
 	// In override mode the built-in lists are not consulted at all.
-	if customRulesMode == RulesOverride {
+	if mode == RulesOverride {
 		return UABrowser, ""
 	}
 
@@ -260,14 +264,14 @@ func classifyUAlib(ua string) (UAKind, string) {
 		return UAKnownBot, n
 	}
 	if aiCrawlers[name] {
-		if blockAICrawlers {
+		if blockAI {
 			return UABadBot, name
 		}
 		return UAAIBot, name
 	}
 	// Same by substring: "… compatible; GPTBot/1.2" parses as a browser.
 	if n := matchAIByUA(l); n != "" {
-		if blockAICrawlers {
+		if blockAI {
 			return UABadBot, n
 		}
 		return UAAIBot, n
@@ -295,6 +299,11 @@ func classifyUAlib(ua string) (UAKind, string) {
 // Params holds the installation-specific configuration: stores, paths,
 // thresholds, mode, logger.
 type Params struct {
+	// ConfigReloadInterval polls a LoadParamsFile source for content changes.
+	// Zero disables watching. A changed valid file is applied atomically.
+	ConfigReloadInterval time.Duration
+	configFile           *configFileSource
+
 	Redis redis.UniversalClient // counters and state; required
 	DB    *sql.DB               // fingerprint stats; nil disables the store
 
@@ -428,20 +437,19 @@ func DefaultParams() Params {
 	}
 }
 
-// blockAICrawlers is the AI-crawler mode, set from Params.BlockAI.
+// Legacy inputs for the standalone classifyUAlib helper. Live Guards capture
+// their own Params policy in NewConfig and never read/write these on reload.
 var blockAICrawlers bool
 
 // Custom rules and their mode, from Params.Rules/RulesMode.
 var (
 	customRules     []Rule
 	customRulesMode RulesMode
-	customBotASN    map[string][]uint32
 )
 
 func NewConfig(p Params) Config {
-	blockAICrawlers = p.BlockAI
-	customRules, customRulesMode = p.Rules, p.RulesMode
-	customBotASN = map[string][]uint32{}
+	p = cloneParams(p)
+	customBotASN := map[string][]uint32{}
 	for _, r := range p.Rules {
 		if r.Action == RuleKnownBot && len(r.ASNs) > 0 {
 			n := r.BotName
@@ -455,6 +463,21 @@ func NewConfig(p Params) Config {
 		}
 	}
 	cfg := DefaultConfig([]byte(p.Secret))
+	cfg.ConfigReloadInterval, cfg.fileSource = p.ConfigReloadInterval, p.configFile
+	if p.configFile != nil {
+		source := *p.configFile
+		source.base = cloneParams(source.base)
+		// Connections and callbacks may be attached after LoadParamsFile.
+		// They are never supplied by JSON and must survive later polls.
+		source.base.Redis, source.base.DB, source.base.Logger = p.Redis, p.DB, p.Logger
+		source.base.SkipFunc, source.base.HTTP2Fingerprint.Skip = p.SkipFunc, p.HTTP2Fingerprint.Skip
+		if source.base.Secret == "" {
+			source.base.Secret = p.Secret
+		}
+		cfg.fileSource = &source
+	}
+	stats := statsFromParams(p)
+	cfg.stats = &stats
 
 	cfg.TrackingCookie = p.TrackingCookie
 	cfg.SharedScoreDims = p.SharedScoreDims
@@ -491,7 +514,7 @@ func NewConfig(p Params) Config {
 		HTTP2Fingerprint: "X-Fingerprint", Cloudflare: p.CloudflareHeader,
 	}
 
-	cfg.ClassifyUA = classifyUAlib
+	cfg.ClassifyUA = func(ua string) (UAKind, string) { return classifyUAWithPolicy(ua, p.BlockAI, p.Rules, p.RulesMode) }
 	// ASNs from custom rules override the built-in map.
 	merged := make(map[string][]uint32, len(botASN)+len(customBotASN))
 	for k, v := range botASN {

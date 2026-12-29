@@ -1,5 +1,7 @@
 # botguard
 
+Licensed under [MIT](LICENSE).
+
 Adaptive bot protection for Go web servers. Tracks request rates across
 several dimensions, classifies clients by User-Agent and ASN, then decides
 whether to pass, challenge or block. Proof-of-work and checkbox challenges
@@ -113,9 +115,63 @@ explicitly selects monitor mode.
 
 Unknown fields, nulls, invalid values, unreadable files and files over 1 MiB
 return an error; they do not silently select a weaker policy. Loading a file
-does not open stores or alter a running guard. Files are read once at startup:
-restart the application to apply edits; no recompilation is needed after the
-loader has been integrated.
+does not open stores or alter a running guard by itself. Without a reload
+interval, the file is read once at startup. No recompilation is needed after
+the loader has been integrated.
+
+#### Reload changed configuration files
+
+To apply edits without restarting the application, add an interval to the file:
+
+```json
+{
+  "config_reload_interval": "5s",
+  "limits": {"fp": 500, "fp@host": 200}
+}
+```
+
+`ConfigReloadInterval` is a `time.Duration`; omitted/zero disables watching.
+It can also be set in the application's base parameters before `LoadParamsFile`:
+
+```go
+p.ConfigReloadInterval = 5 * time.Second
+p, err := botguard.LoadParamsFile("/etc/myapp/botguard.conf", p)
+```
+
+`New` starts the watcher automatically when the resolved interval is positive.
+Each poll reads and hashes the bounded file; timestamps alone do not trigger
+a reload. Identical contents do nothing, including after a file is touched.
+Both ordinary edits and atomic file replacement are supported.
+
+A changed valid file is merged with the **original application base**, not with
+the previous file's values. Removing an override therefore restores the base
+value. The complete configuration is validated before it becomes active;
+in-flight requests keep their old snapshot, and new requests use the new one.
+Invalid/unreadable files or a file disappearing after startup leave the last
+working configuration active. Repeated identical bad contents/errors are not
+logged on every poll. Events are `config_reloaded` and `config_reload_failed`.
+
+Changing only policy keeps Redis counters and the fingerprint store. Existing
+clearance cookies and issued challenge tokens remain valid when the secret
+and their relevant settings stay the same. Changing the secret deliberately
+invalidates signatures. Database connections, logger and callbacks are still
+provided by the application; changing `log_path` changes the statistics source,
+not the destination of an already-created application logger.
+
+Changing the interval takes effect after a successful reload. Setting `"0s"`
+stops the watcher; enabling it again requires an application restart. A missing
+file at startup still uses the base unchanged: if the base enables watching,
+the watcher picks up a file created later. Otherwise no background watcher is
+started. Call `g.Close()` during shutdown to stop watching, finish retired
+requests and flush stores.
+
+Use the handlers from `g.Routes()` / `g.RegisterMux()` or the framework adapters:
+their existing registrations follow reloads, including current stats credentials.
+A watched guard starting in `Disabled` registers dormant endpoints returning
+404, so it can be enabled later without rebuilding the router. A guard without
+watching keeps the existing behavior: no guard endpoints in `Disabled` mode.
+Package-level `botguard.StatsHTTP` uses the legacy `InitStats` settings;
+custom integrations needing reloads should register `g.StatsHTTP` instead.
 
 Then wire the guard into your server — pick your framework:
 
@@ -327,6 +383,7 @@ policies still apply independently, as does Redis fail-open behavior.
 | `Enforce` | `true` | `false` counts and logs without touching anyone. **Start here**: a week of monitoring reveals who the system would have hit by mistake |
 | `LogAllowed` | `false` | also log visitors that pass. Off by default: an allow is the common case and the log grows by tens of gigabytes. Turn it on to see who holds a clearance — a passing visitor is otherwise absent from the log, which makes a working clearance look broken |
 | `LogAllowedSampleRate` | `0` | log a random share of evaluated allows when `LogAllowed` is false, e.g. `0.05` for 5%. Decisions/challenges are unchanged; challenges, blocks and HTTP/2 mismatches are logged without sampling |
+| `ConfigReloadInterval` | `0` | poll the file supplied to `LoadParamsFile`, applying only changed valid contents; JSON: `"config_reload_interval": "5s"`. Zero disables watching |
 | `RefererMode` | `"inject"` | how the recovered traffic source reaches client-side analytics: `"inject"` shims `document.referrer` in the first HTML page after a pass, `"param"` redirects once adding the source as a query parameter, `"both"` does both, `"off"` restores only the `Referer` header. See [Referrer preservation](#referrer-preservation) |
 | `RefererParam` | `"bg_ref"` | query parameter name for `RefererMode: "param"` |
 | `BlockAI` | `false` | block AI crawlers (GPTBot, ClaudeBot, Bytespider). A product decision: allowing them may get you cited in assistant answers, blocking saves bandwidth |

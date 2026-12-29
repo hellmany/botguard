@@ -3,16 +3,18 @@ package botguard
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"maps"
 	"os"
+	"slices"
 	"time"
 )
 
-// LoadParamsFile loads optional JSON overrides at startup. With no base it
+// LoadParamsFile loads optional JSON overrides. With no base it
 // starts from DefaultParams(); with one base it preserves that complete Params
 // value, including explicit false/zero values and runtime dependencies. Build
 // such a base with DefaultParams() before applying the application's settings.
@@ -21,7 +23,8 @@ import (
 // preserve the base; limits merge by dimension, while lists replace it.
 // An empty path or missing file returns the base unchanged. Other I/O errors,
 // invalid JSON, nulls and unknown fields return an error, never a partial load.
-// This does not watch the file or reconfigure an existing Guard.
+// It remembers the original base and file for New: a positive
+// ConfigReloadInterval starts change polling when the Guard is created.
 func LoadParamsFile(path string, base ...Params) (Params, error) {
 	if len(base) > 1 {
 		return Params{}, errors.New("botguard: LoadParamsFile accepts at most one base")
@@ -33,22 +36,43 @@ func LoadParamsFile(path string, base ...Params) (Params, error) {
 	if path == "" {
 		return p, nil
 	}
+	baseParams := cloneParams(p)
+	baseParams.configFile = nil
+	data, exists, err := readParamsFile(path)
+	if err != nil {
+		return Params{}, err
+	}
+	if exists {
+		p, err = decodeParamsFile(path, data, p)
+		if err != nil {
+			return Params{}, err
+		}
+	}
+	p.configFile = &configFileSource{path: path, base: baseParams, exists: exists, digest: sha256.Sum256(data)}
+	return p, nil
+}
+
+func readParamsFile(path string) ([]byte, bool, error) {
 	f, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return p, nil
+		return nil, false, nil
 	}
 	if err != nil {
-		return Params{}, fmt.Errorf("botguard: open configuration %q: %w", path, err)
+		return nil, false, fmt.Errorf("botguard: open configuration %q: %w", path, err)
 	}
 	defer f.Close()
 	const maxSize = 1 << 20
 	data, err := io.ReadAll(io.LimitReader(f, maxSize+1))
 	if err != nil {
-		return Params{}, fmt.Errorf("botguard: read configuration %q: %w", path, err)
+		return nil, true, fmt.Errorf("botguard: read configuration %q: %w", path, err)
 	}
 	if len(data) > maxSize {
-		return Params{}, fmt.Errorf("botguard: configuration %q exceeds 1 MiB", path)
+		return nil, true, fmt.Errorf("botguard: configuration %q exceeds 1 MiB", path)
 	}
+	return data, true, nil
+}
+
+func decodeParamsFile(path string, data []byte, p Params) (Params, error) {
 	// A null setting must not silently behave like an omitted optional field.
 	var raw any
 	if err := json.Unmarshal(data, &raw); err != nil {
@@ -64,6 +88,9 @@ func LoadParamsFile(path string, base ...Params) (Params, error) {
 		return Params{}, fmt.Errorf("botguard: decode configuration %q: %w", path, err)
 	}
 	overlayParam(&p.Enforce, file.Enforce)
+	if file.ConfigReloadInterval != nil {
+		p.ConfigReloadInterval = time.Duration(*file.ConfigReloadInterval)
+	}
 	overlayParam(&p.Disabled, file.Disabled)
 	overlayParam(&p.CloudflareHeader, file.CloudflareHeader)
 	overlayParam(&p.TrackingCookie, file.TrackingCookie)
@@ -145,6 +172,7 @@ func overlayParam[T any](dst *T, src *T) {
 // Only settings belong in JSON. Redis, DB, Logger and callbacks stay supplied
 // by the application and cannot be replaced with file data.
 type paramsFile struct {
+	ConfigReloadInterval *reloadInterval       `json:"config_reload_interval"`
 	Enforce              *bool                 `json:"enforce"`
 	Disabled             *bool                 `json:"disabled"`
 	CloudflareHeader     *string               `json:"cloudflare_header"`
@@ -272,7 +300,7 @@ func (f paramsFile) validate(p Params) error {
 	}
 	if f.RefererMode != nil {
 		switch p.RefererMode {
-		case "", "inject", "param", "off":
+		case "", "inject", "param", "both", "off":
 		default:
 			return fmt.Errorf("unknown referer_mode %q", p.RefererMode)
 		}
@@ -313,4 +341,45 @@ func (f paramsFile) validate(p Params) error {
 		}
 	}
 	return nil
+}
+
+// Metadata is installation-local and cannot be supplied by JSON.
+type configFileSource struct {
+	path   string
+	base   Params
+	exists bool
+	digest [32]byte
+}
+
+type reloadInterval time.Duration
+
+func (d *reloadInterval) UnmarshalJSON(data []byte) error {
+	var value string
+	if err := json.Unmarshal(data, &value); err != nil {
+		return errors.New("config_reload_interval must be a duration string")
+	}
+	parsed, err := time.ParseDuration(value)
+	if err != nil || parsed < 0 {
+		return errors.New("config_reload_interval must be nonnegative, e.g. \"5s\" or \"0s\"")
+	}
+	*d = reloadInterval(parsed)
+	return nil
+}
+
+func cloneParams(p Params) Params {
+	p.Limits = maps.Clone(p.Limits)
+	p.SharedScoreDims = slices.Clone(p.SharedScoreDims)
+	p.HardReasons = slices.Clone(p.HardReasons)
+	p.TrustedASN = slices.Clone(p.TrustedASN)
+	p.TrustedIPs = slices.Clone(p.TrustedIPs)
+	p.SkipPaths = slices.Clone(p.SkipPaths)
+	p.Rules = slices.Clone(p.Rules)
+	for i := range p.Rules {
+		p.Rules[i].ASNs = slices.Clone(p.Rules[i].ASNs)
+	}
+	p.HTTP2Fingerprint.Profiles = slices.Clone(p.HTTP2Fingerprint.Profiles)
+	for i := range p.HTTP2Fingerprint.Profiles {
+		p.HTTP2Fingerprint.Profiles[i].PseudoHeaderOrders = slices.Clone(p.HTTP2Fingerprint.Profiles[i].PseudoHeaderOrders)
+	}
+	return p
 }

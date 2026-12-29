@@ -25,6 +25,7 @@ func paramsFileForTest(t *testing.T, data string) string {
 func TestLoadParamsFileFallback(t *testing.T) {
 	for _, path := range []string{"", filepath.Join(t.TempDir(), "missing.json"), paramsFileForTest(t, `{}`)} {
 		p, err := LoadParamsFile(path)
+		p.configFile = nil // installation metadata is not an effective setting
 		if err != nil || !reflect.DeepEqual(p, DefaultParams()) {
 			t.Fatalf("default fallback for %q: params=%+v err=%v", path, p, err)
 		}
@@ -33,6 +34,7 @@ func TestLoadParamsFileFallback(t *testing.T) {
 		base.ChallengeAt, base.CheckboxAt, base.Secret = 2, 0, "caller-secret-not-from-file"
 		base.Limits = map[string]float64{"ip": 123}
 		p, err = LoadParamsFile(path, base)
+		p.configFile = nil
 		if err != nil || !reflect.DeepEqual(p, base) {
 			t.Fatalf("base fallback for %q changed settings: params=%+v err=%v", path, p, err)
 		}
@@ -98,9 +100,9 @@ func TestLoadParamsFilePrecedenceAndIsolation(t *testing.T) {
 }
 
 func TestLoadParamsFileRulesAndProfilesReachGuard(t *testing.T) {
-	oldBlockAI, oldRules, oldMode, oldASN := blockAICrawlers, customRules, customRulesMode, customBotASN
+	oldBlockAI, oldRules, oldMode := blockAICrawlers, customRules, customRulesMode
 	t.Cleanup(func() {
-		blockAICrawlers, customRules, customRulesMode, customBotASN = oldBlockAI, oldRules, oldMode, oldASN
+		blockAICrawlers, customRules, customRulesMode = oldBlockAI, oldRules, oldMode
 	})
 	p, err := LoadParamsFile(paramsFileForTest(t, `{
 		"secret": "file-secret-at-least-sixteen-bytes",
