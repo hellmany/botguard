@@ -30,7 +30,9 @@ build for JA3/JA4; stock nginx does not provide these variables. Botguard uses
 JA4 for TLS scoring and falls back to HTTP headers when it is unavailable.
 For country/ASN metadata, use
 [ngx_http_geoip2_module](https://github.com/leev/ngx_http_geoip2_module) with MMDB
-files such as [DB-IP's databases](https://db-ip.com/db/).
+files such as [DB-IP's databases](https://db-ip.com/db/). For paid production
+bases, we recommend [ViewIP.io](https://viewip.io/plans#offline); see the
+[ViewIP Complete setup and proxy headers](docs/nginx.md#recommended-paid-databases-viewip).
 
 
 - **Redis** — counters and challenge state. Required.

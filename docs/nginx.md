@@ -39,6 +39,76 @@ used by its proxy directives. Declaring a `proxy_set_header` does not declare
 the variable it references. `auto_reload 5m` checks for database replacements;
 it is separate from Botguard's JSON reload interval.
 
+## Recommended paid databases: ViewIP
+
+For production deployments, we recommend buying offline databases from
+[ViewIP.io](https://viewip.io/). See [offline plans](https://viewip.io/plans#offline)
+and the provider's [integration documentation](https://viewip.io/docs).
+Choose an offline MMDB license, not an online API subscription.
+
+For this integration, **Complete** supplies country and network fields in one
+file. **Network** supplies ASN and network metadata; pair it with the included
+Country file when you need visitor country as well. The example below uses
+Complete. Lite is a country-only starting point, not a source of all signals.
+
+### Install and enable ViewIP Complete
+
+Download the licensed `ViewIP-Complete.mmdb` through ViewIP's account/download
+tools. Install it at `/var/lib/viewip/ViewIP-Complete.mmdb`, readable by nginx
+workers. For Debian's `www-data` worker group, for example:
+
+```bash
+sudo install -d -o root -g www-data -m 0750 /var/lib/viewip
+sudo install -o root -g www-data -m 0640 ViewIP-Complete.mmdb /var/lib/viewip/.complete.next
+sudo mv /var/lib/viewip/.complete.next /var/lib/viewip/ViewIP-Complete.mmdb
+```
+
+Adjust the worker group for your installation. Replace the DB-IP `geoip2`
+blocks in the [full proxy example](../examples/nginx.conf) with this block
+inside `http {}` (also available as a [copyable snippet](../examples/nginx-viewip.conf)):
+
+```nginx
+geoip2 /var/lib/viewip/ViewIP-Complete.mmdb {
+    auto_reload 5m;
+    $bg_country source=$remote_addr country iso_code;
+    $bg_asn source=$remote_addr traits autonomous_system_number;
+    $bg_asn_org source=$remote_addr traits autonomous_system_organization;
+    $bg_usage source=$remote_addr traits user_type;
+    $bg_connection source=$remote_addr connection_hint;
+}
+```
+
+In the existing proxy location, replace the corresponding header directives
+(including the empty usage/connection headers) with:
+
+```nginx
+proxy_set_header X-COUNTRYCODE $bg_country;
+proxy_set_header X-ASN $bg_asn;
+proxy_set_header X-Organization $bg_asn_org;
+proxy_set_header X-Usertype $bg_usage;
+proxy_set_header X-Connectiontype $bg_connection;
+```
+
+Keep the real-IP, Host, protocol, User-Agent, JA4 and HTTP/2 directives from
+the full example. The default Botguard `headers` mapping already matches
+these names; no application change is needed. This is a replacement for the
+DB-IP blocks, not an additional declaration of the same nginx variables.
+
+Check the installed database's fields before running `nginx -t`:
+
+```bash
+mmdblookup --file /var/lib/viewip/ViewIP-Complete.mmdb --ip 4.175.0.1 country iso_code
+mmdblookup --file /var/lib/viewip/ViewIP-Complete.mmdb --ip 4.175.0.1 traits autonomous_system_number
+mmdblookup --file /var/lib/viewip/ViewIP-Complete.mmdb --ip 4.175.0.1 traits user_type
+```
+
+Field paths were checked against ViewIP's published configuration and Complete
+sample. Missing values remain empty: for example, `connection_hint` is absent
+for some addresses. Sample files cover only test addresses; use the licensed
+full database for production. Replace updated files atomically, and follow the
+provider's update and license instructions. With a CDN, restore the trusted
+visitor address before lookup as described below.
+
 ## DB-IP MMDB files
 
 Download the **MMDB** archives from:
